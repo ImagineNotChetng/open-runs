@@ -1,25 +1,22 @@
 import hashlib
 import json
+import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-# FIND THE REPOSITORY ROOT DIRECTORY
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-# LOCAL CHECKPOINT DATABASE LOCATION
 DB_PATH = PROJECT_ROOT / "ingestion" / "state" / "collector.db"
 
 
 def open_state():
 
-    # MAKE SURE THE STATE DIRECTORY EXISTS
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    # OPEN THE SQLITE CONNECTION
     connection = sqlite3.connect(DB_PATH)
 
-    # CREATE THE CHECKPOINT TABLE IF IT DOES NOT EXIST YET
     connection.execute("""
         CREATE TABLE IF NOT EXISTS published_events (
             topic TEXT NOT NULL,
@@ -37,18 +34,15 @@ def open_state():
 
 def calculate_hash(payload):
 
-    # SERIALIZE THE PAYLOAD CANONICALLY (SORTED KEYS, NO WHITESPACE)
     serialized = json.dumps(
         payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
     )
 
-    # RETURN A STABLE SHA-256 FINGERPRINT
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def needs_publishing(connection, topic, key, payload):
 
-    # LOOK UP ANY EXISTING CHECKPOINT FOR THIS (TOPIC, KEY)
     row = connection.execute(
         """
         SELECT payload_hash
@@ -58,21 +52,15 @@ def needs_publishing(connection, topic, key, payload):
         (topic, str(key)),
     ).fetchone()
 
-    # HASH THE INCOMING PAYLOAD FOR COMPARISON
     current_hash = calculate_hash(payload)
 
-    # NEW OR CHANGED PAYLOAD NEEDS PUBLISHING
     return row is None or row[0] != current_hash
 
 
 def remember_published(connection, messages):
 
-    # WRAP THE BATCH IN A TRANSACTION SO CHECKPOINTS SAVE ATOMICALLY
     with connection:
-
-        # INSERT OR UPDATE ONE ROW PER (TOPIC, KEY)
         for topic, key, payload in messages:
-
             connection.execute(
                 """
                 INSERT INTO published_events (
@@ -268,3 +256,72 @@ def forget_watched(connection, deployment_id):
         """,
         (deployment_id,),
     )
+
+
+LOCK_PATH = DB_PATH.with_name("poll_once.lock")
+
+
+@contextmanager
+def polling_lock():
+    """
+    Prevent two local polling cycles from running
+    at the same time.
+
+    The operating system releases the lock if
+    the process exits unexpectedly.
+    """
+    LOCK_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    with open(LOCK_PATH, "a+b") as handle:
+        # Ensure there is one byte to lock on Windows.
+        handle.seek(0, os.SEEK_END)
+
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+
+        handle.seek(0)
+
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                msvcrt.locking(
+                    handle.fileno(),
+                    msvcrt.LK_NBLCK,
+                    1,
+                )
+            except OSError as error:
+                raise BlockingIOError("Another polling cycle is running") from error
+
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(
+                    handle.fileno(),
+                    msvcrt.LK_UNLCK,
+                    1,
+                )
+
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(
+                    handle.fileno(),
+                    fcntl.LOCK_EX | fcntl.LOCK_NB,
+                )
+            except BlockingIOError as error:
+                raise BlockingIOError("Another polling cycle is running") from error
+
+            try:
+                yield
+            finally:
+                fcntl.flock(
+                    handle.fileno(),
+                    fcntl.LOCK_UN,
+                )
