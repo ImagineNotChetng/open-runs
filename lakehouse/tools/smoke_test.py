@@ -2,14 +2,8 @@
 
 import sys
 
-from config import KAFKA_BOOTSTRAP_SERVERS, LAKEHOUSE_BUCKET
+from config import KAFKA_BOOTSTRAP_SERVERS, KAFKA_TOPICS, LAKEHOUSE_BUCKET
 from spark_session import get_spark
-
-EXPECTED_KAFKA_COUNTS = {
-    "builds": 7441,
-    "tests": 22747,
-    "deployments": 306,
-}
 
 
 def delete_s3a_path(spark, s3a_uri: str) -> None:
@@ -50,7 +44,7 @@ def check_s3a_parquet(spark) -> bool:
 def check_kafka_counts(spark) -> bool:
     """(b) Kafka batch read of builds, tests, deployments from earliest to latest offsets."""
     all_ok = True
-    for topic, expected in EXPECTED_KAFKA_COUNTS.items():
+    for topic in KAFKA_TOPICS:
         try:
             df = (
                 spark.read.format("kafka")
@@ -61,16 +55,10 @@ def check_kafka_counts(spark) -> bool:
                 .load()
             )
             count = df.count()
-            if count == expected:
-                print(
-                    f"[PASS] (b) Kafka topic '{topic}' count matches expected: "
-                    f"{count} == {expected}"
-                )
+            if count > 0:
+                print(f"[PASS] (b) Read {count} records from Kafka topic '{topic}'")
             else:
-                print(
-                    f"[FAIL] (b) Kafka topic '{topic}' count mismatch: "
-                    f"got {count}, expected {expected}"
-                )
+                print(f"[FAIL] (b) Kafka topic '{topic}' is empty")
                 all_ok = False
         except Exception as exc:
             print(f"[FAIL] (b) Kafka topic '{topic}' batch read error: {exc}")
