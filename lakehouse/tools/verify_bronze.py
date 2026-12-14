@@ -18,18 +18,6 @@ EXPECTED_COLUMNS = [
     "ingested_at",
 ]
 
-EXPECTED_TOTAL_ROWS = {
-    "builds": 7441,
-    "tests": 22747,
-    "deployments": 306,
-}
-
-EXPECTED_DISTINCT_KEYS = {
-    "builds": 7438,
-    "tests": 22744,
-    "deployments": 303,
-}
-
 
 def get_folder_size_bytes(spark, s3a_uri: str) -> int:
     """Return total size in bytes of an S3A folder using Hadoop FileSystem ContentSummary."""
@@ -68,42 +56,13 @@ def verify_topic(spark, topic: str) -> bool:
             print(f"[FAIL] (a) Columns mismatch: got {actual_cols}, expected {EXPECTED_COLUMNS}")
             topic_ok = False
 
-        # (b) Total row count
+        # Kafka keys can repeat. The full comparison below checks every message.
         total_rows = bronze_df.count()
-        exp_rows = EXPECTED_TOTAL_ROWS[topic]
-        if total_rows == exp_rows:
-            print(f"[PASS] (b) Row count for '{topic}': {total_rows} == {exp_rows}")
-        else:
-            print(f"[FAIL] (b) Row count for '{topic}': got {total_rows}, expected {exp_rows}")
-            topic_ok = False
-
-        # (c) Distinct kafka_key count
         distinct_keys = bronze_df.select("kafka_key").distinct().count()
-        exp_keys = EXPECTED_DISTINCT_KEYS[topic]
-        if distinct_keys == exp_keys:
-            print(f"[PASS] (c) Distinct kafka_key in '{topic}': {distinct_keys} == {exp_keys}")
-        else:
-            print(
-                f"[FAIL] (c) Distinct kafka_key in '{topic}': "
-                f"got {distinct_keys}, expected {exp_keys}"
-            )
+        print(f"[INFO] {topic}: {total_rows} messages, {distinct_keys} distinct keys")
+        if not total_rows:
+            print(f"[FAIL] Empty Bronze table for {topic}")
             topic_ok = False
-
-        # (d) Benchmark key 44069120063:1 count == 4 in builds
-        if topic == "builds":
-            benchmark_key = "44069120063:1"
-            b_count = bronze_df.filter(F.col("kafka_key") == benchmark_key).count()
-            if b_count == 4:
-                print(
-                    f"[PASS] (d) Benchmark key '{benchmark_key}' appears "
-                    f"exactly {b_count} times in bronze builds"
-                )
-            else:
-                print(
-                    f"[FAIL] (d) Benchmark key '{benchmark_key}' count in bronze builds: "
-                    f"got {b_count}, expected 4"
-                )
-                topic_ok = False
 
         # (e) No null in kafka_key, raw_json, kafka_offset
         null_row = bronze_df.agg(
@@ -122,7 +81,7 @@ def verify_topic(spark, topic: str) -> bool:
             print(f"[FAIL] (e) Unexpected nulls in '{topic}': {null_counts}")
             topic_ok = False
 
-        # (f) Offsets per partition: distinct == count, min == 0, max == count - 1
+        # (f) Offsets per partition: distinct == count, retention can advance the first offset
         part_rows = (
             bronze_df.groupBy("kafka_partition")
             .agg(
@@ -145,7 +104,7 @@ def verify_topic(spark, topic: str) -> bool:
             part_summaries.append(
                 f"p{p_id}(count={cnt}, distinct={dist_cnt}, min={min_off}, max={max_off})"
             )
-            if not (dist_cnt == cnt and min_off == 0 and max_off == cnt - 1):
+            if not (dist_cnt == cnt and min_off >= 0 and max_off - min_off + 1 == cnt):
                 offsets_ok = False
         if offsets_ok:
             print(f"[PASS] (f) Contiguous offsets with no gaps or duplicates: {', '.join(part_summaries)}")
@@ -186,8 +145,8 @@ def verify_topic(spark, topic: str) -> bool:
                     F.col("kafka_offset").isNotNull()
                     & F.col("k_offset").isNotNull()
                     & (
-                        (F.col("kafka_key") != F.col("k_key"))
-                        | (F.col("raw_json") != F.col("k_raw_json"))
+                        ~F.col("kafka_key").eqNullSafe(F.col("k_key"))
+                        | ~F.col("raw_json").eqNullSafe(F.col("k_raw_json"))
                     ),
                     1,
                 ).otherwise(0)
@@ -200,8 +159,8 @@ def verify_topic(spark, topic: str) -> bool:
 
         if missing_in_kafka == 0 and missing_in_bronze == 0 and payload_diff == 0:
             print(
-                f"[PASS] (g) RAW PROOF: 100% byte-identical match with Kafka "
-                f"(missing_in_bronze=0, missing_in_kafka=0, key_or_json_diff=0)"
+                "[PASS] (g) RAW PROOF: 100% byte-identical match with Kafka "
+                "(missing_in_bronze=0, missing_in_kafka=0, key_or_json_diff=0)"
             )
         else:
             print(

@@ -321,14 +321,12 @@ Because the Bronze layer is **append-only Parquet** and Spark Structured Streami
 
 ## 6. What Each Verification Tool Proves
 
-1. **`tools/smoke_test.py`**:
-   - Proves that the Spark container can read/write Parquet via S3A (`s3a://cicd-lakehouse/_smoke/`), connect to Kafka (`kafka:19092`) and read all 3 topic counts (`7,441 / 22,747 / 306`), and perform a Hudi `COPY_ON_WRITE` upsert before cleaning up `_smoke/`.
-2. **`tools/check_contract.py`**:
-   - Read-only check against live Kafka messages proving `100%` JSON schema compliance (`0` null structs, `0` unexpected/missing JSON keys, `0` key mismatches, `0` ISO-8601 UTC format violations) and reporting exact raw vs. distinct key counts (`7,441 -> 7,438`, `22,747 -> 22,744`, `306 -> 303`).
-3. **`tools/verify_bronze.py`**:
-   - Proves that `s3a://cicd-lakehouse/bronze/{builds,tests,deployments}/` have the exact 7 required columns, exact row and distinct key counts, contiguous Kafka offsets `0 .. N-1` with zero gaps or duplicates, and **100% byte-identical `(kafka_partition, kafka_offset, kafka_key, raw_json)` equivalence** against a fresh read from Kafka.
-4. **`tools/verify_silver.py`**:
-   - Proves that `silver_builds` (`7,438`), `silver_tests` (`22,744`), and `silver_deployments` (`303`) contain all 5 Hudi metadata columns (`_hoodie_commit_time`, `_hoodie_record_key`, etc.), exact data schemas, zero duplicate primary keys, exact benchmark key deduplication (`44069120063:1`, `133990467008`, `7769301245` reduced from 4 Bronze rows to 1 Silver row at the highest offset), exact status/conclusion/environment distributions, `0` orphan foreign keys between `silver_tests` and `silver_builds`, and **100% row-by-row equivalence** with an independent deduplication of Bronze.
+The counts and example IDs elsewhere in this guide describe the November snapshot. New keys, repeated keys, new environments and changing outcome distributions are expected during live collection. Run the standalone Bronze comparison after ingestion catches up and while Kafka is stable, since it compares the full Bronze history with a fresh read of all retained Kafka messages.
+
+1. **`tools/smoke_test.py`** checks S3A Parquet, nonempty Kafka topics and a Hudi upsert under `_smoke/`.
+2. **`tools/check_contract.py`** checks JSON fields, message keys, required values and UTC timestamps. It reports observed record and distinct key counts.
+3. **`tools/verify_bronze.py`** checks the seven columns and compares every partition, offset, key and payload with Kafka. Offsets must be unique and contiguous within each partition. The first retained offset can be nonzero.
+4. **`tools/verify_silver.py`** reconstructs one expected record per business key from Bronze using the latest event time, then the highest Kafka offset for ties. A full outer join checks every column, including nested deployment history and source offsets. Empty tables, missing or extra records, duplicate keys, incorrect derived values, invalid durations and jobs without a matching build attempt fail validation. Run `/opt/lakehouse/submit.sh tools/test_silver_validation.py` from `/opt/lakehouse` for in-memory regression cases.
 5. **`tools/demo_upsert.py`**:
    - Self-contained synthetic test in `s3a://cicd-lakehouse/_smoke/upsert_demo/` proving that Hudi updates an existing record key `(999000001, 1)` in place from `status='in_progress'` (`T1`) to `status='completed', conclusion='success'` (`T2 > T1`) while keeping the total row count at `2`, documents late-record (`T0 < T1`) behavior across commits, and verifies complete cleanup of `_smoke/`.
 

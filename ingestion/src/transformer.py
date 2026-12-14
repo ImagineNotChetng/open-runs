@@ -7,7 +7,6 @@ def parse_time(value):
 
 def calculate_duration(started_at, completed_at):
 
-    # RETURN NONE IF EITHER TIMESTAMP IS MISSING
     if not started_at or not completed_at:
         return None
 
@@ -16,10 +15,8 @@ def calculate_duration(started_at, completed_at):
 
     end = parse_time(completed_at)
 
-    # COMPUTE DURATION IN SECONDS
     duration = (end - start).total_seconds()
 
-    # REJECT NEGATIVE DURATIONS (CLOCK SKEW / BAD DATA)
     if duration < 0:
         return None
 
@@ -28,7 +25,6 @@ def calculate_duration(started_at, completed_at):
 
 def transform_build(run):
 
-    # MAP A WORKFLOW RUN TO A BUILDS MESSAGE
     return {
         "run_id": run["id"],
         "workflow": run.get("name"),
@@ -47,17 +43,14 @@ def transform_build(run):
 
 def transform_job(job, run, attempt_number=None):
 
-    # RAW JOB TIMESTAMPS
     started_at = job.get("started_at")
     completed_at = job.get("completed_at")
 
     duration = None
 
-    # ONLY MEASURE DURATION FOR COMPLETED, NON-SKIPPED JOBS
     if job.get("status") == "completed" and job.get("conclusion") != "skipped":
         duration = calculate_duration(started_at, completed_at)
 
-    # MAP A GITHUB JOB TO A TESTS MESSAGE
     return {
         "job_id": job["id"],
         "run_id": run["id"],
@@ -76,15 +69,12 @@ def transform_job(job, run, attempt_number=None):
 
 def transform_deployment(deployment, statuses):
 
-    # SORT STATUS RECORDS CHRONOLOGICALLY
     ordered = sorted(
         statuses, key=lambda s: (s.get("created_at") or "", s.get("id") or 0)
     )
 
-    # LATEST STATUS IS THE LAST ENTRY AFTER SORTING
     latest = ordered[-1] if ordered else None
 
-    # BUILD THE FULL STATUS HISTORY LIST
     status_history = [
         {
             "status_id": status.get("id"),
@@ -94,7 +84,6 @@ def transform_deployment(deployment, statuses):
         for status in ordered
     ]
 
-    # MAP A DEPLOYMENT AND ITS STATUSES TO ONE MESSAGE
     return {
         "deployment_id": deployment["id"],
         "environment": deployment.get("environment"),

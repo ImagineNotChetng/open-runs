@@ -12,84 +12,69 @@ Ce module collecte des **données CI/CD réelles de GitHub Actions** depuis le d
 | `tests`       | Jobs GitHub Actions                                  | Identifiant du job GitHub  | Exécution et résultat d'un job ; **il ne s'agit pas des résultats de chaque cas de test** |
 | `deployments` | Déploiements GitHub et leurs statuts                 | Identifiant du déploiement | État du déploiement et historique des statuts disponibles                                 |
 
-## Fichiers du projet
+## Par où commencer ?
 
-- `src/collector/github_client.py` — requêtes authentifiées à l'API GitHub, nouvelles tentatives après erreur et pagination.
-- `src/collector/workflows.py` — collecte des workflows, de leurs tentatives et de leurs jobs, en historique et en incrémental.
-- `src/collector/deployments.py` — collecte incrémentale des déploiements et récupération de l'historique des statuts.
-- `src/collector/transform.py` — transformation des réponses de l'API en événements.
-- `src/collector/kafka_producer.py` — envoi des messages à Kafka et vérification des accusés de réception.
-- `src/collector/state.py` — état SQLite des publications, points de reprise, workflows inachevés et déploiements surveillés.
-- `src/collector/backfill_batches.py` — pilotage du rattrapage historique des workflows par lots.
-- `src/collector/backfill_deployments.py` — collecte historique des déploiements.
-- `src/collector/poll_lock.py` — verrou local empêchant deux cycles de collecte simultanés.
-- `src/collector/poll_once.py` — point d'entrée pour un cycle complet de collecte incrémentale.
-- `tools/` — scripts de diagnostic, de prévisualisation et de démonstration à lancer depuis la racine du dépôt.
-- `compose.kafka.yml` — environnement Kafka local.
+Ouvrir [le notebook de démonstration](notebooks/ingestion_demo.ipynb) pour explorer les trois messages et vérifier l’archive sans démarrer Kafka. Pour suivre une collecte réelle, commencer par [main.py](src/main.py).
 
-## Installation (Windows PowerShell)
+| Fichier | Rôle |
+| --- | --- |
+| [main.py](src/main.py) | Choix du mode, sélection des événements et coordination des publications |
+| [github_client.py](src/github_client.py) | Requêtes GitHub, pagination, quotas et tentatives après erreur |
+| [transformer.py](src/transformer.py) | Champs JSON des trois topics, durées des jobs et historique des statuts |
+| [producer.py](src/producer.py) | Sérialisation UTF-8, envoi à Kafka et vérification des confirmations |
+| [state.py](src/state.py) | Empreintes, points de reprise, suivis en cours et verrou local |
 
-Exécuter les commandes suivantes **depuis la racine du dépôt** :
+## Installation sous PowerShell
+
+Exécuter les commandes à la racine du dépôt. Si nécessaire, créer l’environnement avec `python -m venv .venv`.
 
 ```powershell
-python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install requests python-dotenv confluent-kafka
-
-docker compose -f .\ingestion\compose.kafka.yml up -d
+python -m pip install -r ingestion/requirements.txt
+python ingestion/src/main.py --help
 ```
 
-Configurer le fichier `.env` à la racine du projet (ignoré par Git), avec le jeton GitHub attendu par `github_client.py` et les paramètres suivants :
+Pour le notebook uniquement, installer `python -m pip install ipykernel`. Dans VS Code, choisir le noyau Python de `.venv` et exécuter toutes les cellules. La démonstration hors ligne utilise des exemples en mémoire puis analyse les données réelles si le ZIP est disponible. Activer `LIVE_GITHUB` pour lire l’API. Les cellules ne publient rien.
 
-```dotenv
-GITHUB_OWNER=freeCodeCamp
-GITHUB_REPO=freeCodeCamp
-BACKFILL_MONTHS=2
-```
+## Lancer le collecteur
 
-**Vérifier dans `github_client.py` le nom exact de la variable d'environnement utilisée pour le jeton GitHub** avant de configurer les identifiants. Ne jamais committer le fichier `.env`, des jetons ou d'autres secrets.
+Configurer le fichier local `.env` à la racine en conservant les autres paramètres du projet. Utiliser `GITHUB_OWNER=freeCodeCamp`, `GITHUB_REPO=freeCodeCamp`, un jeton de lecture `GITHUB_TOKEN`, `KAFKA_BOOTSTRAP_SERVERS=localhost:9092`, `POLL_INTERVAL_SECONDS=300` et `BACKFILL_MONTHS=2`. Ne jamais publier le jeton.
 
-Le broker Kafka local est accessible sur `localhost:9092` pour les scripts exécutés **sur la machine hôte**. Si le collecteur s'exécute **dans Docker**, il faut adapter l'adresse Kafka et la configuration réseau : `localhost` à l'intérieur d'un conteneur ne désigne pas le service Kafka de la machine hôte.
+Si Kafka fonctionne déjà avec la plateforme, le réutiliser. Sinon, pour tester l’ingestion seule avec Docker Desktop démarré, exécuter `docker compose -f ingestion/compose.kafka.yml up -d`. Vérifier les topics dans [Kafka UI](http://localhost:8085). Pour restaurer l’archive sur un broker vide, le faire avant la première collecte.
 
-## Exécuter un cycle de collecte incrémentale
+Choisir un seul mode à la fois. Ces commandes écrivent dans Kafka et dans SQLite.
 
 ```powershell
-python .\ingestion\src\collector\poll_once.py
+# Un cycle, également utilisable par un ordonnanceur
+python ingestion/src/main.py --once
+
+# Collecte périodique, arrêt avec Ctrl+C
+python ingestion/src/main.py --live
+
+# Historique des trois topics jusqu’à hier inclus, en UTC
+python ingestion/src/main.py --backfill
+
+# Exemple limité à trois jours, avec journal dans ingestion/state/
+python ingestion/src/main.py --backfill --start 2026-11-01 --end 2026-11-03 --batch-days 3 --max-batches 1
 ```
 
-Cette commande lance d'abord le collecteur de workflows/jobs, puis celui des déploiements. En cas de succès, la sortie se termine par :
+Le nouveau point d’entrée remplace les scripts de `src/collector/` et `tools/`. Pour un ordonnanceur externe, remplacer `poll_once.py` par `python ingestion/src/main.py --once`. Un échec de collecte renvoie le code 1. Un verrou déjà pris renvoie 2. En mode continu, un flux en échec est réessayé au cycle suivant.
 
-```text
-Workflows: SUCCESS
-Deployments: SUCCESS
-POLLING CYCLE COMPLETED SUCCESSFULLY
-```
+Le premier cycle incrémental examine 48 heures de workflows et sept jours de déploiements. Les cycles suivants tiennent compte des interruptions, avec un chevauchement de 15 minutes. Le collecteur suit également les workflows inachevés et les déploiements surveillés. Il compare les empreintes des messages et enregistre les changements après confirmation par Kafka. Une interruption entre confirmation et écriture SQLite peut provoquer un nouvel envoi. Les consommateurs doivent donc utiliser les clés stables.
 
-Ce point d'entrée exécute **un seul cycle** : il ne planifie pas les exécutions suivantes. La planification toutes les cinq minutes, le DAG Airflow et la configuration des conteneurs relèvent du composant d'orchestration. Le collecteur doit disposer d'un stockage d'état persistant et d'un accès au broker Kafka.
+## Partager l’historique
 
-## Rattrapage historique (backfill)
-
-Le rattrapage historique des workflows peut être exécuté par lots sur une plage de dates, par exemple :
+L’utilitaire [kafka_history.py](history/kafka_history.py) est indépendant des cinq modules. L’archive locale contient 30 494 messages, dont 7 441 builds, 22 747 jobs et 306 déploiements. Elle reste hors Git. Sur une autre machine, placer le ZIP fourni par l’équipe dans `ingestion/history/`. Le notebook accepte aussi l’ancien emplacement `ingestion/state/handoff/`.
 
 ```powershell
-python .\ingestion\src\collector\backfill_batches.py --start 2026-11-01 --end 2026-11-16 --batch-days 3 --max-batches 6
+# Restaurer uniquement sur un broker vide
+python ingestion/history/kafka_history.py replay ingestion/history/github-actions-history.zip
+
+# Exporter les messages conservés vers un nouveau fichier
+python ingestion/history/kafka_history.py export ingestion/history/snapshot.zip
 ```
 
-Chaque lot exécuté avec succès produit un journal dans `ingestion/state/`. En cas d'échec, le contrôleur s'arrête ; la date concernée peut être retraitée. Les événements déjà enregistrés dans SQLite et dont le contenu n'a pas changé ne sont pas republiés.
-
-Le rattrapage historique des déploiements utilise `backfill_deployments.py`. Son option `--all-pages` parcourt toute la liste des déploiements GitHub et peut entraîner de nombreuses requêtes API. Elle doit être réservée au rattrapage historique volontaire, **pas à une exécution toutes les cinq minutes**.
-
-## Fiabilité et persistance de l'état
-
-- La base SQLite `ingestion/state/collector.db` conserve les clés et empreintes des événements publiés, les identifiants des workflows inachevés, les déploiements surveillés et les watermarks distincts `workflows` / `deployments`.
-- L'accusé de réception de Kafka est vérifié **avant** l'enregistrement du checkpoint de l'événement correspondant.
-- La réexécution d'un événement inchangé ne provoque pas de nouvelle publication. Si son contenu change, un nouveau message peut être publié avec la même clé.
-- Si un cycle de collecte échoue, son watermark final n'avance pas. Les checkpoints des événements déjà livrés pendant ce cycle peuvent néanmoins être conservés.
-- Il s'agit d'une ingestion avec nouvelles tentatives et checkpoints, **pas d'une transaction « exactement une fois » entre Kafka et SQLite**.
-- `poll_lock.py` empêche les chevauchements sur un **système de fichiers local partagé**. Un déploiement Airflow distribué nécessite également une limitation de concurrence au niveau de l'ordonnanceur ainsi qu'un état persistant partagé de manière appropriée.
-- Les déploiements récents et terminés sont revérifiés pendant une période limitée. Les changements de statut de déploiements beaucoup plus anciens peuvent nécessiter une réconciliation périodique ou des webhooks.
-
-**Ne pas committer** `.env`, `ingestion/state/collector.db`, les journaux locaux ou les autres fichiers d'état générés à l'exécution. Ils doivent rester ignorés par Git.
+La restauration ne reconstruit pas `state/collector.db`. Conserver cette base pour la reprise du collecteur. Les journaux, le verrou et la base restent locaux.
 
 ## Couverture historique et limites
 
@@ -107,13 +92,3 @@ Ces chiffres correspondent aux **clés d'événements enregistrées dans SQLite*
 Pour la période historique des workflows allant du **17 septembre au 16 novembre 2026**, **57 dates sur 61 ont été traitées**. Quatre dates restent **non vérifiées** : **5, 6, 7 et 15 octobre 2026**. Des observations antérieures de l'API GitHub indiquaient des workflows ces jours-là, alors que les requêtes filtrées ultérieures ont retourné zéro résultat. Le collecteur a rejeté une réponse incohérente le 5 octobre (`expected 12, received 0`). **Ces dates ne doivent pas être considérées comme des journées vérifiées sans activité et il ne faut pas annoncer une couverture historique de 100 %.**
 
 Des validations supplémentaires sont nécessaires pour les workflows de très longue durée, les interruptions pendant lesquelles certaines données historiques de l'API deviennent indisponibles et les changements de statut des déploiements plus anciens que la fenêtre de surveillance configurée.
-
-## Transmission aux responsables de l'orchestration et de l'analyse
-
-Le service d'orchestration doit exécuter :
-
-```text
-python ingestion/src/collector/poll_once.py
-```
-
-Prévoir : un environnement Python avec les dépendances installées, un jeton d'accès GitHub fourni de manière sécurisée, les paramètres du dépôt GitHub, un accès réseau à Kafka et un accès persistant au répertoire d'état SQLite. Limiter les cycles simultanés et surveiller les codes de sortie non nuls. Les consommateurs en aval doivent utiliser les trois topics Kafka et leurs clés de message stables pour gérer les mises à jour des événements.

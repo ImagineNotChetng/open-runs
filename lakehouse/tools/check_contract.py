@@ -9,18 +9,6 @@ from config import KAFKA_BOOTSTRAP_SERVERS, KAFKA_TOPICS
 from schemas import SCHEMAS, TIMESTAMP_FIELDS
 from spark_session import get_spark
 
-EXPECTED_TOTAL_ROWS = {
-    "builds": 7441,
-    "tests": 22747,
-    "deployments": 306,
-}
-
-EXPECTED_DISTINCT_KEYS = {
-    "builds": 7438,
-    "tests": 22744,
-    "deployments": 303,
-}
-
 REQUIRED_FIELDS = {
     "builds": ["run_id", "run_attempt", "status"],
     "tests": ["job_id", "run_id", "status"],
@@ -68,12 +56,9 @@ def check_topic(spark, topic: str) -> bool:
     try:
         # (a) Total row count
         total_rows = df.count()
-        exp_rows = EXPECTED_TOTAL_ROWS[topic]
-        if total_rows == exp_rows:
-            print(f"[PASS] (a) Row count for '{topic}': {total_rows} == {exp_rows}")
-        else:
-            print(f"[FAIL] (a) Row count for '{topic}': got {total_rows}, expected {exp_rows}")
-            topic_ok = False
+        if not total_rows:
+            print(f"[FAIL] Kafka topic '{topic}' is empty")
+            return False
 
         # (b) Rows whose JSON fails to parse (null struct)
         parse_failures = df.filter(F.col("data").isNull()).count()
@@ -83,29 +68,9 @@ def check_topic(spark, topic: str) -> bool:
             print(f"[FAIL] (b) Unparseable JSON rows in '{topic}': {parse_failures}")
             topic_ok = False
 
-        # (c) Distinct Kafka keys (and 44069120063:1 count == 4 in builds)
+        # Repeated keys are legitimate updates. Validate the key on every row.
         distinct_keys = df.select("kafka_key").distinct().count()
-        exp_keys = EXPECTED_DISTINCT_KEYS[topic]
-        if distinct_keys == exp_keys:
-            print(f"[PASS] (c) Distinct Kafka keys in '{topic}': {distinct_keys} == {exp_keys}")
-        else:
-            print(
-                f"[FAIL] (c) Distinct Kafka keys in '{topic}': "
-                f"got {distinct_keys}, expected {exp_keys}"
-            )
-            topic_ok = False
-
-        if topic == "builds":
-            sample_key = "44069120063:1"
-            sample_count = df.filter(F.col("kafka_key") == sample_key).count()
-            if sample_count == 4:
-                print(f"[PASS] (c) Benchmark key '{sample_key}' appears {sample_count} times in 'builds'")
-            else:
-                print(
-                    f"[FAIL] (c) Benchmark key '{sample_key}' count in 'builds': "
-                    f"got {sample_count}, expected 4"
-                )
-                topic_ok = False
+        print(f"[INFO] {topic}: {total_rows} records, {distinct_keys} distinct keys")
 
         # (d) Kafka key consistency with payload IDs
         if topic == "builds":
