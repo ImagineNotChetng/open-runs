@@ -26,6 +26,26 @@ services:
       kafka-volume-init:
         condition: service_completed_successfully
 
+  github-collector:
+    build: ./ingestion
+    image: cicd-github-collector:local
+    depends_on:
+      - kafka
+    restart: unless-stopped
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_OWNER: ${GITHUB_OWNER:-freeCodeCamp}
+      GITHUB_REPO: ${GITHUB_REPO:-freeCodeCamp}
+      BACKFILL_MONTHS: ${BACKFILL_MONTHS:-2}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-300}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    volumes:
+      - ./ingestion/state:/app/ingestion/state
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   kafka-ui:
     extends:
       file: ingestion/compose.kafka.yml
@@ -52,6 +72,47 @@ services:
     image: cicd-pipeline-spark:local
     command: ["true"]
     restart: "no"
+
+  kafka-topics-init:
+    image: apache/kafka:4.4.0
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms32m -Xmx128m"
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for topic in builds tests deployments; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 \
+            --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
+        done
+    restart: on-failure
+
+  bronze-stream:
+    image: cicd-pipeline-spark:local
+    pull_policy: never
+    depends_on:
+      pipeline-image:
+        condition: service_completed_successfully
+      kafka-topics-init:
+        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
+    working_dir: /opt/lakehouse
+    command: ["/opt/lakehouse/submit.sh", "src/bronze_ingest.py", "--live"]
+    environment:
+      SPARK_DRIVER_MEMORY: 512m
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      PYTHONUNBUFFERED: "1"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    mem_limit: 1g
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   docker-proxy:
     extends:

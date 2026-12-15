@@ -65,8 +65,10 @@ def scan_window(db, stream, now, lookback):
     return min(baseline, cutoff), cutoff
 
 
-def poll_workflows(db, now):
+def poll_workflows(db, now, history_start=None):
     state.ensure_unfinished_table(db)
+    if history_start is not None:
+        catch_up_workflows(db, now, history_start)
     start, cutoff = scan_window(db, "workflows", now, timedelta(hours=48))
     tracked = state.list_unfinished_run_ids(db)
     runs = github.collect_runs_between(start, now)
@@ -84,8 +86,12 @@ def poll_workflows(db, now):
     for run_id in tracked:
         candidates[run_id] = github.fetch_run_by_id(run_id)
 
+    return publish_runs(db, candidates.values())
+
+
+def publish_runs(db, runs):
     delivered = 0
-    for run in sorted(candidates.values(), key=lambda r: (r["created_at"], r["id"])):
+    for run in sorted(runs, key=lambda r: (r["created_at"], r["id"])):
         delivered += publish_changes(db, workflow_messages(run))
         with db:
             if run["status"] == "completed":
@@ -95,14 +101,15 @@ def poll_workflows(db, now):
     return delivered
 
 
-def poll_deployments(db, now):
+def poll_deployments(db, now, history_start=None):
     state.ensure_watch_table(db)
     lookback = timedelta(days=7)
     start, _ = scan_window(db, "deployments", now, lookback)
+    if history_start is not None and state.get_last_poll(db, "deployments") is None:
+        start = history_start
+    print(f"Scanning deployments from {start.isoformat()}")
     candidates = state.load_watched_deployments(db)
     candidates.update(github.discover_deployments(start, now))
-    if len(candidates) > 150:
-        raise RuntimeError("More than 150 deployments to check. Checkpoint unchanged.")
     delivered = 0
     for item in sorted(candidates.values(), key=lambda d: (d["created_at"], d["id"])):
         message = deployment_message(item)
@@ -120,7 +127,28 @@ def poll_deployments(db, now):
     return delivered
 
 
-def poll_once():
+def catch_up_workflows(db, now, history_start):
+    """Commit completed UTC days independently so a restart resumes mid-history."""
+    previous = state.get_last_poll(db, "workflows")
+    if previous and previous >= now - timedelta(hours=48):
+        return
+    start = (
+        history_start
+        if not previous
+        else max(midnight(previous.date()), previous - OVERLAP)
+    )
+    while start.date() < now.date():
+        boundary = midnight(start.date() + timedelta(days=1))
+        print(f"Scanning workflows from {start.isoformat()} to {boundary.isoformat()}")
+        runs = github.collect_runs_between(start, boundary - timedelta(microseconds=1))
+        count = publish_runs(db, runs)
+        with db:
+            state.record_successful_poll(db, "workflows", boundary)
+        print(f"Workflows through {start.date()}: {count} delivered")
+        start = boundary
+
+
+def poll_once(history_start=None):
     """Handle each stream independently, including its failure and recovery."""
     success = True
     for stream, collect in (
@@ -131,14 +159,16 @@ def poll_once():
             now = datetime.now(UTC)
             with closing(state.open_state()) as db:
                 state.ensure_polling_table(db)
-                count = collect(db, now)
+                count = collect(db, now, history_start)
                 with db:
                     state.record_successful_poll(db, stream, now)
             print(
                 f"{stream}: {count} delivered, checkpoint {now.isoformat()}", flush=True
             )
         except Exception:
-            logger.exception("%s failed. Its checkpoint was not advanced.", stream)
+            logger.exception(
+                "%s failed. Will resume at the last successful checkpoint.", stream
+            )
             success = False
     return success
 
@@ -197,13 +227,18 @@ def parse_args(argv=None):
     parser.add_argument("--batch-days", type=int)
     parser.add_argument("--max-batches", type=int)
     args = parser.parse_args(argv)
-    if args.backfill:
+    if not args.backfill and any(
+        v is not None for v in (args.start, args.end, args.batch_days, args.max_batches)
+    ):
+        parser.error("Date and batch options require --backfill")
+    if args.backfill or args.live:
         today = datetime.now(UTC).date()
         if not args.start:
             months = os.getenv("BACKFILL_MONTHS", "2")
             if not months.isdecimal() or not 1 <= int(months) < today.year * 12 - 12:
                 parser.error("Invalid BACKFILL_MONTHS")
             args.start = subtract_months(today, int(months))
+    if args.backfill:
         args.end = args.end or today - timedelta(days=1)
         if not args.start <= args.end < today:
             parser.error("Use ordered, completed UTC dates")
@@ -213,10 +248,6 @@ def parse_args(argv=None):
             args.max_batches is not None and args.max_batches < 1
         ):
             parser.error("Batch sizes and limits must be positive")
-    elif any(
-        v is not None for v in (args.start, args.end, args.batch_days, args.max_batches)
-    ):
-        parser.error("Date and batch options require --backfill")
     if args.live:
         interval = os.getenv("POLL_INTERVAL_SECONDS", "300")
         if not interval.isdecimal() or int(interval) < 1:
@@ -232,9 +263,15 @@ def main(argv=None):
             if args.backfill:
                 backfill(args)
                 return 0
+            history_start = midnight(args.start) if args.live else None
+            if args.live:
+                print(
+                    f"Collecting {github.OWNER}/{github.REPO} every {args.interval}s. "
+                    f"Initial history starts {args.start} UTC unless checkpoints exist."
+                )
             while True:
                 started = time.monotonic()
-                success = poll_once()
+                success = poll_once(history_start)
                 if args.once:
                     return 0 if success else 1
                 time.sleep(max(0, args.interval - (time.monotonic() - started)))

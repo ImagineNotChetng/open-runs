@@ -25,12 +25,14 @@ and makes the Gold results readable by Grafana. It covers **EF-10** of the cahie
         one short-lived container per task, image cicd-pipeline-spark:local
         (Spark 3.5.1 + numpy/pandas + all JARs + code of lakehouse/, analytics/, orchestration/jobs/)
                                |
-   Kafka --> Bronze --> Silver --> Gold (Hudi tables in MinIO) --> PostgreSQL "cicd_gold" --> Grafana
+   Bronze (read only) --> Silver --> Gold (MinIO) --> PostgreSQL "cicd_gold" --> Grafana
 ```
 
 **Design choices**
 
-- **Airflow does not run Spark itself.** Each task is a `DockerOperator` that starts one container,
+- **Continuous Bronze ingestion** runs independently in the root Compose service `bronze-stream`.
+  The daily DAG checks for committed Spark batches before Silver reads the Parquet files.
+- **Airflow does not run Spark itself.** Each Spark task is a `DockerOperator` that starts one container,
   runs one step (`run_all.sh --only <step>` from the lakehouse and analytics modules), streams its
   logs into Airflow and is removed. Airflow stays light (no Java, no Spark) and each step runs
   exactly as its owner tested it.
@@ -49,7 +51,7 @@ and makes the Gold results readable by Grafana. It covers **EF-10** of the cahie
 ### `cicd_daily_pipeline` — every day at 02:00 UTC
 
 ```text
-bronze_ingest --> silver_builds ------+
+check_bronze  --> silver_builds ------+
               --> silver_tests -------+--> verify_silver --> gold_metrics --> gold_dora --> check_ml_model
               --> silver_deployments -+                                                       |
                                                     +--(ML tables missing)--> ml_bootstrap --+
@@ -58,7 +60,7 @@ bronze_ingest --> silver_builds ------+
 
 | Task | What it does | Owner of the code |
 |---|---|---|
-| `bronze_ingest` | New Kafka messages → Bronze Parquet (Spark streaming, `availableNow` + checkpoint) | Mohamed |
+| `check_bronze` | Check Spark commit metadata in MinIO for all three topics | Youssef |
 | `silver_builds`, `silver_tests`, `silver_deployments` | Bronze → Silver Hudi tables (upserts, deduplication) | Mohamed |
 | `verify_silver` | Data-quality checks on Silver | Mohamed |
 | `gold_metrics` | Success rate, durations, flaky jobs (Gold Hudi tables) | Kamal |

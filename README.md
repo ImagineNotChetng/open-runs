@@ -22,7 +22,7 @@ API GitHub ──► Collecteur Python ──► Kafka (builds / tests / deploym
                                         ▼
                          PostgreSQL ──► Grafana (tableau de bord + alerte)
 
-Airflow orchestre Bronze → Silver → Gold → PostgreSQL (DAG quotidien + réentraînement hebdomadaire).
+Spark alimente Bronze en continu. Airflow vérifie Bronze puis orchestre Silver → Gold → PostgreSQL.
 Docker Compose lance toute la plateforme avec une seule commande.
 ```
 
@@ -48,49 +48,63 @@ Docker Compose lance toute la plateforme avec une seule commande.
 ### Prérequis
 
 - Docker Desktop (au moins 8 Go de RAM pour WSL2 ; ordinateur de 16 Go)
-- Python 3.10+ (uniquement pour rejouer l'historique dans Kafka)
-- L'archive `github-actions-history.zip` et le script `kafka_history.py` (fournis par l'équipe
-  ingestion, voir [ingestion/README.md](ingestion/README.md)) placés dans `ingestion/state/handoff/`
+- Un jeton GitHub de lecture pour la collecte en direct.
+- Pour la démonstration sur archive uniquement, Python 3.10+ et le ZIP de l'équipe dans `ingestion/history/`.
 
 ### 1. Configuration
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Remplir les mots de passe dans `.env` (PostgreSQL, Airflow, Grafana). Le fichier `.env` n'est
+Remplir `GITHUB_TOKEN` et les mots de passe dans `.env` (PostgreSQL, Airflow, Grafana). Le fichier `.env` n'est
 jamais envoyé sur Git. Clé secrète Airflow :
 `python -c "import secrets; print(secrets.token_hex(32))"`
 
 ### 2. Démarrage — une seule commande
 
+Choisir un seul mode. Pour la démo sur archive, remplacer la commande ci-dessous par
+`docker compose up -d --build --scale github-collector=0` dès le premier démarrage.
+
 ```powershell
-docker compose up -d
+docker compose up -d --build
 ```
 
 Le premier lancement construit l'image Spark utilisée par Airflow (avec toutes les dépendances
-téléchargées une fois : prévoir une bonne connexion internet). Ensuite la plateforme n'a plus
-besoin d'internet.
+téléchargées une fois). La collecte en direct nécessite une connexion à GitHub.
 
 ```powershell
 docker compose ps -a
 ```
 
-`kafka-volume-init`, `pipeline-image` et `airflow-init` sont **Exited (0)** (tâches d'initialisation) ;
+`kafka-volume-init`, `kafka-topics-init`, `pipeline-image` et `airflow-init` sont **Exited (0)** (tâches d'initialisation) ;
 tous les autres services sont **Up** / **healthy**.
 
-### 3. Charger les données dans Kafka (une seule fois)
+### 3. Vérifier les données dans Kafka
+
+**En direct**, suivre `docker compose logs -f github-collector`. Sur une nouvelle installation,
+le collecteur charge deux mois puis interroge GitHub toutes les cinq minutes. Avec une base
+existante, il reprend aux derniers points de contrôle. Attendre la fin du premier cycle pour
+les deux flux et vérifier `builds`, `tests` et `deployments` dans [Kafka UI](http://localhost:8085).
+Passer ensuite à l'étape 4.
+
+**Sur archive uniquement**, avec un Kafka vide et le collecteur arrêté, exécuter une seule fois les commandes suivantes.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r ingestion/requirements.txt
-python ingestion/state/handoff/kafka_history.py replay ingestion/state/handoff/github-actions-history.zip
+python ingestion/history/kafka_history.py replay ingestion/history/github-actions-history.zip
 ```
 
 Résultat attendu : `builds=7441, tests=22747, deployments=306`.
 
 ### 4. Lancer le pipeline
+
+Le service `bronze-stream` lit les trois topics toutes les 10 secondes, y compris en mode archive.
+Suivre `docker compose logs -f bronze-stream`. Avant la première exécution du DAG, vérifier
+les fichiers Parquet de chaque topic dans MinIO, sous `cicd-lakehouse/bronze/`.
+Le délai cible de moins d'une minute commence à l'arrivée dans Kafka. Grafana reste alimenté par le DAG quotidien.
 
 Dans Airflow (http://localhost:8081) : activer puis lancer **`cicd_daily_pipeline`**
 (~15–20 min au premier lancement), puis activer **`cicd_weekly_ml_retrain`**.

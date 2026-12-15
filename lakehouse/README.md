@@ -5,7 +5,7 @@
 This folder (`lakehouse/`, owned by **Mohamed**) implements the **Data Lake (Bronze)** and **Lakehouse (Silver)** layers of the CI/CD Quality Monitoring platform for `freeCodeCamp/freeCodeCamp`:
 
 1. **MinIO S3 Storage (`lakehouse-minio`)**: Hosts the `cicd-lakehouse` S3 bucket for raw Bronze Parquet data, Silver Apache Hudi tables, and Spark Structured Streaming checkpoints.
-2. **Bronze Layer (`s3a://cicd-lakehouse/bronze/<topic>/`)**: Uses Spark Structured Streaming (`startingOffsets=earliest`, `trigger(availableNow=True)`) to consume raw JSON messages from the 3 Kafka topics (`builds`, `tests`, `deployments`) and write append-only Parquet files preserving the untouched `raw_json` payload and Kafka metadata.
+2. **Bronze Layer (`s3a://cicd-lakehouse/bronze/<topic>/`)**: Spark Structured Streaming reads `builds`, `tests` and `deployments` every 10 seconds. It starts at the earliest available offsets on first use and resumes from checkpoints on restart. Append-only Parquet files preserve `raw_json` and Kafka metadata.
 3. **Silver Layer (`s3a://cicd-lakehouse/silver/<table>`)**: Uses PySpark batch jobs to parse Bronze JSON payloads against explicit `StructType` schemas, cast ISO-8601 UTC timestamps, compute derived fields (`builds.duration_s`, `tests.event_ts`, `deployments.was_successful`, `deployments.first_success_at`, `deployments.is_prd_environment`, `deployments.event_ts`), deterministically deduplicate by record key, and **upsert** into 3 Apache Hudi (`COPY_ON_WRITE`, unpartitioned) tables.
 
 ```text
@@ -15,7 +15,7 @@ This folder (`lakehouse/`, owned by **Mohamed**) implements the **Data Lake (Bro
 |     Topics:  builds (7,441 msgs)  |  tests (22,747 msgs)  |  deployments (306)    |
 +-----------------------------------+-----------------------------------------------+
                                     |
-                                    | Spark Structured Streaming (availableNow=True)
+                                    | Spark Structured Streaming (10-second triggers)
                                     | src/bronze_ingest.py
                                     v
 +-----------------------------------------------------------------------------------+
@@ -147,7 +147,9 @@ docker compose -f lakehouse/compose.lakehouse.yml run --rm --entrypoint bash spa
 
 ## 4. Command Reference
 
-All Spark jobs and verification tools run inside the one-shot `spark` service (`profiles: ["tools"]`, `--rm` removes the container immediately after exit):
+The root Compose service `bronze-stream` runs three concurrent queries with `--live`, a 512 MiB driver and one persistent checkpoint per topic. Follow `docker compose logs -f bronze-stream`. Docker restarts the service if a query fails.
+
+**Stop `bronze-stream` before running any manual command that writes Bronze.** The standalone tools below use `availableNow=True` to drain the topics sequentially and exit. Both modes share the same checkpoints. Resume with `docker compose start bronze-stream` when done.
 
 | Action | Host Command (from Repository Root) | Expected Result |
 | :--- | :--- | :--- |
@@ -341,7 +343,7 @@ The counts and example IDs elsewhere in this guide describe the November snapsho
 3. **Deterministic Batch Deduplication Before Hudi Write (`deduplicate_batch`)**:
    - All three Silver jobs re-read the full Bronze table and deduplicate in Spark using `Window.partitionBy(key).orderBy(precombine.desc(), source_kafka_offset.desc())` before calling Hudi. This guarantees deterministic tie-breaking when two Kafka messages have identical timestamps (such as the 4 benchmark duplicates) and ensures that out-of-order/late records in Bronze are resolved before Hudi writes.
    - **Why pre-deduplicating full Bronze in Spark matters (from `tools/demo_upsert.py` Batch 3)**: In `tools/demo_upsert.py` Batch 3, a late record (older `updated_at`) written in a **separate Hudi commit** overwrote the newer row (observed: `status` went back to `'queued'`). The Hudi `precombine` field only protects within one write batch. Our pipeline is safe today because every Silver job re-reads **all** Bronze rows and keeps the latest row per key in Spark before writing. (Warning: switching Silver to an incremental read of new Bronze rows only would require configuring the Hudi payload/ordering behavior and re-testing with `tools/demo_upsert.py` Batch 3; this was **not** tested.)
-4. **Sequential Streaming & `local[2]` Memory Profile**:
+4. **Standalone batch jobs and `local[2]` memory profile**:
    - Running one topic/table at a time with `--master local[2]`, `--driver-memory 1g`, `spark.sql.shuffle.partitions=4`, and `hoodie.metadata.enable=false` keeps the entire Spark container comfortably inside a `2 GiB` memory limit on laptops with `~3.7 GiB` available RAM.
 5. **Enforced UTC Session Timezone (`spark.sql.session.timeZone=UTC`)**:
    - All GitHub timestamps end with `'Z'` (UTC). Pinning Spark's session timezone to `UTC` ensures `to_timestamp` and `unix_timestamp` produce identical values regardless of the host machine's local timezone.

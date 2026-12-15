@@ -1,12 +1,16 @@
-"""EF-10 — Daily DAG: Kafka -> Bronze -> Silver -> Gold -> PostgreSQL (for Grafana)."""
+"""EF-10 — Read continuous Bronze output, then process Silver, Gold and PostgreSQL."""
 
 import os
 
 import pendulum
 from airflow import DAG
 from airflow.decorators import task
-
-from cicd_common import DEFAULT_ARGS, analytics_step, export_postgres_task, lakehouse_step
+from cicd_common import (
+    DEFAULT_ARGS,
+    analytics_step,
+    export_postgres_task,
+    lakehouse_step,
+)
 
 with DAG(
     dag_id="cicd_daily_pipeline",
@@ -19,8 +23,28 @@ with DAG(
     default_args=DEFAULT_ARGS,
     tags=["cicd", "daily"],
 ) as dag:
-    # 1. New Kafka messages -> Bronze (Spark streaming, availableNow + checkpoint)
-    bronze = lakehouse_step("bronze_ingest")
+    # The Compose service is the only writer to the Bronze checkpoints.
+    @task
+    def check_bronze():
+        import boto3
+
+        s3 = boto3.client(
+            "s3",
+            endpoint_url="http://minio:9000",
+            region_name="us-east-1",
+            aws_access_key_id=os.getenv("MINIO_ROOT_USER", "minioadmin"),
+            aws_secret_access_key=os.getenv("MINIO_ROOT_PASSWORD", "minioadmin"),
+        )
+        for topic in ("builds", "tests", "deployments"):
+            objects = s3.list_objects_v2(
+                Bucket="cicd-lakehouse",
+                Prefix=f"bronze/{topic}/_spark_metadata/",
+                MaxKeys=10,
+            ).get("Contents", [])
+            if not any(obj["Key"].split("/")[-1].split(".")[0].isdigit() for obj in objects):
+                raise RuntimeError(f"No committed Bronze batch for {topic}. Check bronze-stream logs.")
+
+    bronze = check_bronze()
 
     # 2. Bronze -> the 3 Silver Hudi tables (independent of each other)
     silver = [

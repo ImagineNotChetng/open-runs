@@ -1,5 +1,6 @@
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from confluent_kafka import Producer
@@ -8,18 +9,22 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 
-def publish_messages(messages):
-
-    bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-    producer = Producer(
+@lru_cache(maxsize=1)
+def get_producer(bootstrap_servers):
+    return Producer(
         {
             "bootstrap.servers": bootstrap_servers,
             "client.id": "github_ci_collector",
             "acks": "all",
             "enable.idempotence": True,
             "broker.address.family": "v4",
+            "message.timeout.ms": 25000,
         }
     )
+
+
+def publish_messages(messages):
+    producer = get_producer(os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
     delivered = []
     failed = []
 
@@ -49,5 +54,6 @@ def publish_messages(messages):
     remaining = producer.flush(30)
 
     if remaining or failed or len(delivered) != len(messages):
+        get_producer.cache_clear()
         raise RuntimeError("Some Kafka messages were not confirmed delivered")
     print(f"\nSuccessfully delivered: {len(delivered)}")

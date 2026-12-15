@@ -40,7 +40,22 @@ Pour le notebook uniquement, installer `python -m pip install ipykernel`. Dans V
 
 Configurer le fichier local `.env` à la racine en conservant les autres paramètres du projet. Utiliser `GITHUB_OWNER=freeCodeCamp`, `GITHUB_REPO=freeCodeCamp`, un jeton de lecture `GITHUB_TOKEN`, `KAFKA_BOOTSTRAP_SERVERS=localhost:9092`, `POLL_INTERVAL_SECONDS=300` et `BACKFILL_MONTHS=2`. Ne jamais publier le jeton.
 
-Si Kafka fonctionne déjà avec la plateforme, le réutiliser. Sinon, pour tester l’ingestion seule avec Docker Desktop démarré, exécuter `docker compose -f ingestion/compose.kafka.yml up -d`. Vérifier les topics dans [Kafka UI](http://localhost:8085). Pour restaurer l’archive sur un broker vide, le faire avant la première collecte.
+### Docker depuis la racine
+
+```powershell
+docker compose up -d --build github-collector kafka-ui
+docker compose logs -f github-collector
+```
+
+Le service utilise `kafka:19092` et partage `ingestion/state/collector.db` avec le mode local. Vérifier les trois topics dans [Kafka UI](http://localhost:8085). Ctrl+C quitte le suivi des journaux. Pour arrêter le service, utiliser `docker compose stop github-collector`.
+
+Au premier démarrage sans point de contrôle, `--live` commence deux mois calendaires avant la date UTC du jour. Le collecteur valide les workflows jour par jour, puis traite les déploiements. La première collecte peut durer plusieurs heures selon le quota GitHub. Chaque flux reprend à son dernier point de contrôle en cas d’échec. Après le rattrapage, les cycles démarrent toutes les 300 secondes, sans chevauchement.
+
+Les empreintes SQLite évitent de renvoyer les données inchangées déjà confirmées. Une interruption entre la confirmation Kafka et l’écriture SQLite peut laisser un doublon. Conserver ensemble les données Kafka et la base SQLite. Une base existante ne repeuple pas automatiquement un broker vidé.
+
+### Exécution locale sans le service Docker
+
+Arrêter le service avant de lancer Python sur la même base. Si Kafka ne fonctionne pas déjà, exécuter `docker compose -f ingestion/compose.kafka.yml up -d`. Pour une démonstration sur archive, garder le collecteur arrêté et suivre le [guide de démarrage](../README.md).
 
 Choisir un seul mode à la fois. Ces commandes écrivent dans Kafka et dans SQLite.
 
@@ -60,7 +75,7 @@ python ingestion/src/main.py --backfill --start 2026-11-01 --end 2026-11-03 --ba
 
 Le nouveau point d’entrée remplace les scripts de `src/collector/` et `tools/`. Pour un ordonnanceur externe, remplacer `poll_once.py` par `python ingestion/src/main.py --once`. Un échec de collecte renvoie le code 1. Un verrou déjà pris renvoie 2. En mode continu, un flux en échec est réessayé au cycle suivant.
 
-Le premier cycle incrémental examine 48 heures de workflows et sept jours de déploiements. Les cycles suivants tiennent compte des interruptions, avec un chevauchement de 15 minutes. Le collecteur suit également les workflows inachevés et les déploiements surveillés. Il compare les empreintes des messages et enregistre les changements après confirmation par Kafka. Une interruption entre confirmation et écriture SQLite peut provoquer un nouvel envoi. Les consommateurs doivent donc utiliser les clés stables.
+Sur une base vide, `--once` examine 48 heures de workflows et sept jours de déploiements. Pour obtenir les deux mois automatiques, commencer par `--live` ou le service Docker. Un premier `--once` crée déjà des points de contrôle. Les cycles suivants tiennent compte des interruptions, avec un chevauchement de 15 minutes. Le collecteur suit également les workflows inachevés et les déploiements surveillés. Il compare les empreintes des messages et enregistre les changements après confirmation par Kafka. Une interruption entre confirmation et écriture SQLite peut provoquer un nouvel envoi. Les consommateurs doivent donc utiliser les clés stables.
 
 ## Partager l’historique
 
