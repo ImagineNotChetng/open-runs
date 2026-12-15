@@ -10,24 +10,28 @@ Reads the Silver Hudi tables and writes three Gold Hudi tables with Spark SQL:
 Rules from the cahier des charges and Mohamed's handover notes:
 - A build is a success/failure only when `conclusion IN ('success','failure')`.
   `cancelled`, `action_required` and `startup_failure` are excluded from rates.
-- `duration_s` is approximate (`updated_at - started_at`); outliers above
-  24h are capped/excluded and the median is reported as the headline value.
+- A finished run's duration is the span of its jobs (first job start -> last
+  job end, from silver_tests); `updated_at - started_at` is only a fallback
+  because GitHub touches `updated_at` long after a run ends. Outliers above
+  24h are still excluded from the averages and percentiles.
 - `silver_tests` rows are GitHub Actions jobs, not unit tests, so a job-name
   classifier marks test-like jobs for the flaky dashboard.
-- A job is flaky when, on the same commit, it both failed and succeeded (a
-  retry without code change), with `flaky_score = flaky_failures / executions`,
-  and only if it has at least 20 executions and a score above 0.05.
+- A job is flaky when it failed and then succeeded on the same commit (a
+  retry without code change). Over the last 30 days,
+  `flaky_score = failures followed by a success / executions`; it is flagged
+  only with at least 20 executions and a score above 0.05.
 """
 
 import sys
 
 from pyspark.sql import functions as F
 
-from gold_common import load_silver, write_gold
+from gold_common import builds_with_job_durations, load_silver, write_gold
 from gold_config import (
     DURATION_CAP_SECONDS,
     FLAKY_MIN_EXECUTIONS,
     FLAKY_SCORE_THRESHOLD,
+    FLAKY_WINDOW_DAYS,
     TEST_JOB_NEGATIVE_REGEX,
     TEST_JOB_POSITIVE_REGEX,
 )
@@ -107,16 +111,26 @@ FROM silver_builds
 GROUP BY to_date(coalesce(started_at, created_at)), workflow
 """
 
-# Flaky detection at job_name level.
+# Flaky detection at job_name level (cahier des charges, section 8):
+#  "nombre de fois ou le job a echoue puis reussi sur le meme commit /
+#   nombre d'executions du job, sur 30 jours".
+#  - window: the 30 days up to the most recent job in the data
 #  - considered: only success/failure executions (skipped/cancelled excluded)
-#  - commit_flags: for each (job_name, head_sha) does it have success + failure?
-#  - flaky_failures: failures that happened on a commit where the same job also
-#    succeeded (retry without code change)
+#  - flaky failure: a failure FOLLOWED by a later success of the same job on the
+#    same commit (head_sha), i.e. a retry that passed without a code change
+#  - every job_name seen in Silver keeps a row (zeros if it did not run in the
+#    window), so Gold upserts never leave stale scores behind
 FLAKY_SQL = """
-WITH considered AS (
-    SELECT job_name, head_sha, conclusion
+WITH windowed AS (
+    SELECT job_name, head_sha, conclusion,
+           coalesce(completed_at, started_at) AS ts
     FROM silver_tests
-    WHERE conclusion IN ('success', 'failure')
+    WHERE coalesce(completed_at, started_at) >
+          (SELECT MAX(coalesce(completed_at, started_at)) FROM silver_tests)
+          - INTERVAL {window_days} DAYS
+),
+considered AS (
+    SELECT * FROM windowed WHERE conclusion IN ('success', 'failure')
 ),
 per_job AS (
     SELECT
@@ -128,51 +142,53 @@ per_job AS (
     FROM considered
     GROUP BY job_name
 ),
-commit_flags AS (
-    SELECT
-        job_name,
-        head_sha,
-        MAX(CASE WHEN conclusion = 'success' THEN 1 ELSE 0 END) AS has_success,
-        MAX(CASE WHEN conclusion = 'failure' THEN 1 ELSE 0 END) AS has_failure
+last_success AS (
+    SELECT job_name, head_sha, MAX(ts) AS last_success_ts
     FROM considered
+    WHERE conclusion = 'success'
     GROUP BY job_name, head_sha
 ),
-mixed AS (
-    SELECT job_name, COUNT(*) AS mixed_commits
-    FROM commit_flags
-    WHERE has_success = 1 AND has_failure = 1
-    GROUP BY job_name
+flaky_events AS (
+    SELECT c.job_name, c.head_sha
+    FROM considered c
+    JOIN last_success s
+      ON c.job_name = s.job_name AND c.head_sha = s.head_sha
+    WHERE c.conclusion = 'failure' AND c.ts < s.last_success_ts
 ),
 flaky_fail AS (
-    SELECT c.job_name, COUNT(*) AS flaky_failures
-    FROM considered c
-    JOIN commit_flags f
-      ON c.job_name = f.job_name AND c.head_sha = f.head_sha
-    WHERE c.conclusion = 'failure'
-      AND f.has_success = 1 AND f.has_failure = 1
-    GROUP BY c.job_name
+    SELECT job_name,
+           COUNT(*) AS flaky_failures,
+           COUNT(DISTINCT head_sha) AS mixed_commits
+    FROM flaky_events
+    GROUP BY job_name
 ),
-conclusion_counts AS (
+window_counts AS (
     SELECT
         job_name,
         COUNT(*) AS total_executions,
         SUM(CASE WHEN conclusion = 'skipped' THEN 1 ELSE 0 END) AS skipped,
-        SUM(CASE WHEN conclusion = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+        SUM(CASE WHEN conclusion = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
+    FROM windowed
+    GROUP BY job_name
+),
+all_jobs AS (
+    SELECT
+        job_name,
         MIN(coalesce(started_at, completed_at)) AS first_seen_at,
         MAX(coalesce(completed_at, started_at)) AS last_seen_at
     FROM silver_tests
     GROUP BY job_name
 )
 SELECT
-    cc.job_name,
-    cc.total_executions,
+    j.job_name,
+    COALESCE(w.total_executions, 0) AS total_executions,
     COALESCE(p.executions_considered, 0) AS executions_considered,
     COALESCE(p.successes, 0) AS successes,
     COALESCE(p.failures, 0) AS failures,
-    cc.skipped,
-    cc.cancelled,
+    COALESCE(w.skipped, 0) AS skipped,
+    COALESCE(w.cancelled, 0) AS cancelled,
     COALESCE(p.distinct_commits, 0) AS distinct_commits,
-    COALESCE(m.mixed_commits, 0) AS mixed_commits,
+    COALESCE(ff.mixed_commits, 0) AS mixed_commits,
     COALESCE(ff.flaky_failures, 0) AS flaky_failures,
     ROUND(COALESCE(p.failures, 0) / NULLIF(COALESCE(p.executions_considered, 0), 0), 4) AS failure_rate,
     ROUND(COALESCE(ff.flaky_failures, 0) / NULLIF(COALESCE(p.executions_considered, 0), 0), 4) AS flaky_score,
@@ -181,13 +197,17 @@ SELECT
          AND COALESCE(ff.flaky_failures, 0) / NULLIF(COALESCE(p.executions_considered, 0), 0) > {threshold}
         THEN true ELSE false
     END AS is_flaky,
-    cc.first_seen_at,
-    cc.last_seen_at
-FROM conclusion_counts cc
-LEFT JOIN per_job p ON cc.job_name = p.job_name
-LEFT JOIN mixed m ON cc.job_name = m.job_name
-LEFT JOIN flaky_fail ff ON cc.job_name = ff.job_name
-""".format(min_exec=FLAKY_MIN_EXECUTIONS, threshold=FLAKY_SCORE_THRESHOLD)
+    j.first_seen_at,
+    j.last_seen_at
+FROM all_jobs j
+LEFT JOIN window_counts w ON j.job_name = w.job_name
+LEFT JOIN per_job p ON j.job_name = p.job_name
+LEFT JOIN flaky_fail ff ON j.job_name = ff.job_name
+""".format(
+    min_exec=FLAKY_MIN_EXECUTIONS,
+    threshold=FLAKY_SCORE_THRESHOLD,
+    window_days=FLAKY_WINDOW_DAYS,
+)
 
 
 def main() -> None:
@@ -199,8 +219,8 @@ def main() -> None:
     spark.sparkContext.setLogLevel("WARN")
 
     try:
-        builds = load_silver(spark, "silver_builds")
         tests = load_silver(spark, "silver_tests")
+        builds = builds_with_job_durations(load_silver(spark, "silver_builds"), tests)
         builds.createOrReplaceTempView("silver_builds")
         tests.createOrReplaceTempView("silver_tests")
         builds.cache()

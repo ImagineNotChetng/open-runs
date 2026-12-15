@@ -20,6 +20,8 @@ DURATION_CAP_SECONDS = 86_400
 # above the threshold defined in the cahier des charges (score > 0.05).
 FLAKY_MIN_EXECUTIONS = 20
 FLAKY_SCORE_THRESHOLD = 0.05
+# The score is computed over the last 30 days of job executions.
+FLAKY_WINDOW_DAYS = 30
 
 # MLlib failure-prediction target workflow (cahier des charges section 8).
 ML_WORKFLOW = "CI - Node.js"
