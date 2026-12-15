@@ -187,9 +187,38 @@ def verify_frames(topic, bronze, silver):
         F.countDistinct(*keys).alias("keys"),
         F.count(F.when(invalid_record(topic), 1)).alias("invalid"),
     ).first()
-    if not stats.rows or stats.rows != stats.keys or stats.invalid:
-        print(f"[FAIL] {topic}: empty, duplicate/null keys or invalid records: {stats}")
+    if not stats.rows:
+        # Empty Silver is correct when Bronze had nothing for this topic yet (e.g.
+        # deployments on a fresh platform, before the collector sends any). It is
+        # an error only if Bronze already held records long before this check:
+        # Silver was built during this DAG run, so it must have seen them.
+        old = bronze.filter(
+            F.col("ingested_at") < F.current_timestamp() - F.expr("INTERVAL 30 MINUTES")
+        ).count()
+        if old:
+            print(f"[FAIL] {topic}: Silver is empty but Bronze has {old} older records")
+            return False
+        print(f"[PASS] {topic}: empty, as expected (no Bronze records before this run)")
+        return True
+    if stats.rows != stats.keys or stats.invalid:
+        print(f"[FAIL] {topic}: duplicate/null keys or invalid records: {stats}")
         return False
+
+    # bronze-stream keeps appending while the DAG runs, so compare Silver only
+    # with the Bronze records that existed when Silver was built: every Kafka
+    # offset up to the highest offset Silver has seen, per partition. Newer
+    # records are checked by the next run; older ones are still fully verified.
+    watermark = silver.groupBy("source_kafka_partition").agg(
+        F.max("source_kafka_offset").alias("_max_offset")
+    )
+    bronze = (
+        bronze.join(
+            F.broadcast(watermark),
+            bronze["kafka_partition"] == watermark["source_kafka_partition"],
+        )
+        .filter(F.col("kafka_offset") <= F.col("_max_offset"))
+        .drop("source_kafka_partition", "_max_offset")
+    )
 
     # Presence markers distinguish absent rows from nullable values. A full join
     # catches equal-sized tables containing different keys as well as stale values.

@@ -90,7 +90,13 @@ with DAG(
     # 7. Gold -> PostgreSQL, read by Grafana
     export_postgres = export_postgres_task()
 
-    bronze >> silver >> verify_silver >> gold_metrics >> gold_dora >> branch
+    # Silver tests before Silver builds: the collector sends a run's build before
+    # its jobs, so the later builds snapshot covers every job already in Silver
+    # tests (verify_silver rejects jobs without a matching build).
+    silver_builds, silver_tests, silver_deployments = silver
+    bronze >> silver_tests >> silver_builds >> verify_silver
+    bronze >> silver_deployments >> verify_silver
+    verify_silver >> gold_metrics >> gold_dora >> branch
     branch >> ml_bootstrap >> verify_gold
     branch >> verify_gold
     verify_gold >> export_postgres
