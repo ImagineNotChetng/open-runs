@@ -75,13 +75,19 @@ def main():
     exports = [(t, read_gold(spark, t)) for t in GOLD_TABLES]
     exports.append(("ci_runs", load_silver(spark, "silver_builds").select(*CI_RUNS_COLUMNS)))
 
+    # Empty until the first successful production deployment is collected.
+    may_be_empty = {
+        "gold_dora_deployments_daily",
+        "gold_dora_deployments_weekly",
+        "gold_dora_lead_time",
+    }
     errors = []
     for table, df in exports:
         expected = df.count()
         written = write_postgres(df, table)
         status = "OK" if written == expected else "MISMATCH"
         print(f"[{status}] {table:32s} source={expected:>6} postgres={written:>6}")
-        if written != expected or expected == 0:
+        if written != expected or (expected == 0 and table not in may_be_empty):
             errors.append(table)
 
     spark.stop()

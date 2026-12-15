@@ -225,9 +225,19 @@ def main() -> None:
         )
 
         # ---- Table presence ------------------------------------------------
+        # The deployment tables are legitimately empty until the first successful
+        # production deployment has been collected (e.g. on a fresh platform).
+        deployment_tables = {
+            "gold_dora_deployments_daily",
+            "gold_dora_deployments_weekly",
+            "gold_dora_lead_time",
+        }
         for table in EXPECTED_TABLES:
-            df = read_gold(spark, table)
-            ok &= check(df.count() > 0, f"{table} exists and is non-empty", f"rows={df.count()}")
+            rows = read_gold(spark, table).count()
+            if table in deployment_tables and expected_prod == 0:
+                ok &= check(rows == 0, f"{table} is empty (no production deployment yet)", f"rows={rows}")
+            else:
+                ok &= check(rows > 0, f"{table} exists and is non-empty", f"rows={rows}")
 
     finally:
         spark.stop()

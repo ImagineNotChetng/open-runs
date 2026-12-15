@@ -84,9 +84,10 @@ tous les autres services sont **Up** / **healthy**.
 
 **En direct**, suivre `docker compose logs -f github-collector`. Sur une nouvelle installation,
 le collecteur charge deux mois puis interroge GitHub toutes les cinq minutes. Avec une base
-existante, il reprend aux derniers points de contrôle. Attendre la fin du premier cycle pour
-les deux flux et vérifier `builds`, `tests` et `deployments` dans [Kafka UI](http://localhost:8085).
-Passer ensuite à l'étape 4.
+existante, il reprend aux derniers points de contrôle. Vérifier `builds`, `tests` et `deployments`
+dans [Kafka UI](http://localhost:8085). Il n'est pas nécessaire d'attendre la fin du premier
+chargement : le DAG traite les données déjà arrivées, et les suivantes sont traitées au passage
+suivant (un topic encore vide, par exemple `deployments`, est accepté).
 
 **Sur archive uniquement**, avec un Kafka vide et le collecteur arrêté, exécuter une seule fois les commandes suivantes.
 
@@ -127,16 +128,21 @@ s'affiche directement.
 
 Tous les ports sont ouverts uniquement sur `127.0.0.1`.
 
-## Résultats principaux (données du 17/09 au 17/11/2026)
+## Indicateurs calculés
 
-| Indicateur | Valeur |
+Les valeurs dépendent des données collectées et sont affichées en direct dans Grafana.
+
+| Indicateur | Calcul |
 |---|---|
-| Taux de réussite des builds | 87,9 % (5 857 succès / 808 échecs) |
-| Jobs instables détectés | 1 (`Check PR Template`, score 0,0997) |
-| Fréquence de déploiement en production | 2,67 par jour |
-| Délai de mise en production (médiane) | ~3,8 h (approximation) |
-| Taux d'échec des changements / temps de restauration | Non disponibles (2 déploiements en échec seulement) |
-| Prédiction d'échec (Random Forest) | AUC 0,704 (objectif ≥ 0,70) |
+| Taux de réussite | Runs réussis / (réussis + en échec), par workflow et par jour |
+| Durée moyenne | Du début du premier job à la fin du dernier job de chaque run terminé |
+| Jobs instables | Échec **puis** réussite sur le même commit, sur 30 jours ; instable si score > 0,05 sur au moins 20 exécutions |
+| Fréquence de déploiement | Déploiements réussis en production par jour et par semaine |
+| Délai de mise en production | Fusion sur `main` → déploiement en production suivant (approximation par date) |
+| Taux d'échec des changements | Déploiements en production en échec / (en échec + réussis) |
+| Temps de restauration | Déploiement en échec → déploiement réussi suivant du même environnement |
+| Prédiction d'échec | MLlib (Random Forest et régression logistique), objectif AUC ≥ 0,70 |
+| Alerte EF-12 | Taux de réussite de `CI - Node.js` sur `main` < 80 % sur les 24 dernières heures |
 
 ## Commandes utiles
 
