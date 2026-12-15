@@ -49,3 +49,33 @@ def read_gold(spark: SparkSession, table: str) -> DataFrame:
     raw = spark.read.format("hudi").load(gold_path(table))
     data_cols = [c for c in raw.columns if not c.startswith("_hoodie_")]
     return raw.select(*data_cols)
+
+
+def builds_with_job_durations(builds: DataFrame, tests: DataFrame) -> DataFrame:
+    """Replace the approximate run duration with the span of the run's jobs.
+
+    silver_builds.duration_s is updated_at - started_at, and GitHub touches
+    updated_at long after a run ends. A finished run really lasts from the
+    start of its first job to the end of its last job, which silver_tests
+    records exactly. Runs without job data keep the old approximation.
+    """
+    spans = (
+        tests.filter(F.col("started_at").isNotNull() & F.col("completed_at").isNotNull())
+        .groupBy("run_id", "run_attempt")
+        .agg(
+            (
+                F.unix_timestamp(F.max("completed_at")) - F.unix_timestamp(F.min("started_at"))
+            ).alias("_job_span_s")
+        )
+    )
+    return (
+        builds.join(spans, ["run_id", "run_attempt"], "left")
+        .withColumn(
+            "duration_s",
+            F.when(
+                (F.col("status") == "completed") & (F.col("_job_span_s") >= 0),
+                F.col("_job_span_s"),
+            ).otherwise(F.col("duration_s")),
+        )
+        .drop("_job_span_s")
+    )

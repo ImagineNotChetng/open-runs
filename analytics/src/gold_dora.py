@@ -12,12 +12,17 @@ Data caveats (from Mohamed's handover + the cahier des charges):
 - Only deployments with `is_prd_environment = True AND was_successful = True`
   are counted. `latest_status = 'inactive'` does NOT mean a failure.
 - `first_success_at` is the real deployment success timestamp.
-- Lead time is an APPROXIMATION: GitHub commit timestamps are not in Kafka, so
-  we use the earliest Silver build (`started_at`) on the same `head_sha` as the
-  CI start. 105 of the 144 successful prod deployments match a build.
-- Change Failure Rate and MTTR are NOT computable from this dataset (only 2
-  failed deployments and no incident/rollback events); they are reported with
-  available=false and an explanatory note.
+- Lead time follows the cahier des charges: "time between a merge on main and
+  the next production deployment", matched by DATE (an approximation, as the
+  CDC says). A merge is the first push build of a commit on main; a deployment
+  ships every merge made since the previous successful deployment of the same
+  production environment. The first deployment of each environment has no
+  previous one, so its lead time is left empty.
+- Change Failure Rate = failed production deployments / (failed + successful).
+  A deployment failed when it reached a `failure`/`error` status and never
+  succeeded.
+- Time to restore = time between a failed production deployment and the next
+  successful deployment of the same environment (average, in hours).
 """
 
 import sys
@@ -33,7 +38,7 @@ from pyspark.sql.types import (
     StructType,
 )
 
-from gold_common import load_silver, read_gold, write_gold
+from gold_common import builds_with_job_durations, load_silver, read_gold, write_gold
 from gold_config import FLAKY_SCORE_THRESHOLD, FLAKY_MIN_EXECUTIONS, DURATION_CAP_SECONDS
 from spark_session import get_spark
 
@@ -86,38 +91,73 @@ WHERE is_prd_environment = true
 GROUP BY CAST(date_trunc('week', first_success_at) AS DATE)
 """
 
-LEAD_TIME_SQL = """
+# Merges shipped by each successful production deployment (one row per merge).
+# Column names and types of gold_dora_lead_time are kept unchanged so the Hudi
+# table and the PostgreSQL export keep working; ci_start_at now holds the
+# first merge shipped by the deployment and matched_builds the merge count.
+SHIPPED_MERGES_SQL = """
 WITH succ AS (
-    SELECT deployment_id, environment, sha, first_success_at
+    SELECT deployment_id, environment, sha, first_success_at,
+           LAG(first_success_at) OVER (
+               PARTITION BY environment ORDER BY first_success_at, deployment_id
+           ) AS prev_success_at
     FROM silver_deployments
     WHERE is_prd_environment = true
       AND was_successful = true
       AND first_success_at IS NOT NULL
 ),
-builds_by_sha AS (
-    SELECT head_sha, MIN(started_at) AS ci_start_at, COUNT(*) AS matched_builds
+merges AS (
+    SELECT head_sha AS merge_sha, MIN(created_at) AS merged_at
     FROM silver_builds
-    WHERE head_sha IS NOT NULL
+    WHERE branch = 'main' AND event = 'push' AND created_at IS NOT NULL
     GROUP BY head_sha
+)
+SELECT
+    s.deployment_id,
+    m.merge_sha,
+    m.merged_at,
+    unix_timestamp(s.first_success_at) - unix_timestamp(m.merged_at) AS lead_s
+FROM succ s
+JOIN merges m
+  ON m.merged_at > s.prev_success_at
+ AND m.merged_at <= s.first_success_at
+"""
+
+LEAD_TIME_SQL = """
+WITH succ AS (
+    SELECT deployment_id, environment, sha, first_success_at,
+           LAG(first_success_at) OVER (
+               PARTITION BY environment ORDER BY first_success_at, deployment_id
+           ) AS prev_success_at
+    FROM silver_deployments
+    WHERE is_prd_environment = true
+      AND was_successful = true
+      AND first_success_at IS NOT NULL
+),
+per_deployment AS (
+    SELECT deployment_id,
+           MIN(merged_at) AS first_merge_at,
+           COUNT(*) AS merges,
+           CAST(AVG(lead_s) AS BIGINT) AS avg_lead_s
+    FROM shipped_merges
+    GROUP BY deployment_id
 )
 SELECT
     s.deployment_id,
     s.environment,
     s.sha,
     s.first_success_at,
-    b.ci_start_at,
-    COALESCE(b.matched_builds, 0) AS matched_builds,
+    p.first_merge_at AS ci_start_at,
+    COALESCE(p.merges, 0) AS matched_builds,
+    p.avg_lead_s AS lead_time_seconds,
+    ROUND(p.avg_lead_s / 3600.0, 2) AS lead_time_hours,
     CASE
-        WHEN b.ci_start_at IS NOT NULL AND s.first_success_at >= b.ci_start_at
-        THEN CAST(unix_timestamp(s.first_success_at) - unix_timestamp(b.ci_start_at) AS BIGINT)
-    END AS lead_time_seconds,
-    CASE
-        WHEN b.ci_start_at IS NOT NULL AND s.first_success_at >= b.ci_start_at
-        THEN ROUND((unix_timestamp(s.first_success_at) - unix_timestamp(b.ci_start_at)) / 3600.0, 2)
-    END AS lead_time_hours,
-    CASE WHEN b.ci_start_at IS NULL THEN 'no_build_match' ELSE 'sha_ci_start' END AS lead_time_method
+        WHEN s.prev_success_at IS NULL THEN 'first_deployment_no_window'
+        WHEN p.deployment_id IS NULL THEN 'no_merge_in_window'
+        ELSE 'merge_to_deploy'
+    END AS lead_time_method
 FROM succ s
-LEFT JOIN builds_by_sha b ON s.sha = b.head_sha
+LEFT JOIN per_deployment p ON s.deployment_id = p.deployment_id
 """
 
 SUMMARY_SCHEMA = StructType(
@@ -154,7 +194,8 @@ def main() -> None:
     spark.sparkContext.setLogLevel("WARN")
 
     try:
-        builds = load_silver(spark, "silver_builds")
+        tests = load_silver(spark, "silver_tests")
+        builds = builds_with_job_durations(load_silver(spark, "silver_builds"), tests)
         deployments = load_silver(spark, "silver_deployments")
         builds.createOrReplaceTempView("silver_builds")
         deployments.createOrReplaceTempView("silver_deployments")
@@ -163,6 +204,8 @@ def main() -> None:
 
         deployments_daily = spark.sql(DEPLOYMENTS_DAILY_SQL)
         deployments_weekly = spark.sql(DEPLOYMENTS_WEEKLY_SQL)
+        shipped_merges = spark.sql(SHIPPED_MERGES_SQL).cache()
+        shipped_merges.createOrReplaceTempView("shipped_merges")
         lead_time = spark.sql(LEAD_TIME_SQL)
 
         write_gold(spark, deployments_daily, "gold_dora_deployments_daily", "deployment_date")
@@ -223,15 +266,57 @@ def main() -> None:
         deploy_per_week = deploy_per_day * 7 if deploy_per_day is not None else None
 
         # ---- Lead time inputs -------------------------------------------
-        lead_stats = lead_time.agg(
-            F.count(F.col("lead_time_seconds")).alias("matched"),
-            F.avg("lead_time_seconds").alias("avg_s"),
-            F.expr("percentile_approx(lead_time_seconds, 0.5)").alias("median_s"),
-            F.max("lead_time_seconds").alias("max_s"),
+        # Lead time is measured per change (merge), as DORA defines it.
+        lead_stats = shipped_merges.agg(
+            F.count("lead_s").alias("merges"),
+            F.avg("lead_s").alias("avg_s"),
+            F.expr("percentile_approx(lead_s, 0.5)").alias("median_s"),
+            F.max("lead_s").alias("max_s"),
         ).collect()[0]
-        matched = int(lead_stats["matched"] or 0)
+        shipped = int(lead_stats["merges"] or 0)
+        matched = lead_time.filter(F.col("lead_time_seconds").isNotNull()).count()
         median_lead_h = (lead_stats["median_s"] / 3600.0) if lead_stats["median_s"] is not None else None
         avg_lead_h = (lead_stats["avg_s"] / 3600.0) if lead_stats["avg_s"] is not None else None
+
+        # ---- Change failure rate and time to restore ---------------------
+        prd = deployments.filter(F.col("is_prd_environment") == True)
+        failed = prd.filter(
+            (F.col("was_successful") == False)
+            & F.exists("status_history", lambda st: st.state.isin("failure", "error"))
+        ).select(
+            "deployment_id",
+            "environment",
+            F.expr(
+                "array_min(transform(filter(status_history, st -> st.state IN ('failure', 'error')), "
+                "st -> st.created_at))"
+            ).alias("failed_at"),
+        )
+        failed_prd = failed.count()
+        finished_prd = failed_prd + successful_prd
+        change_failure_rate = failed_prd / finished_prd if finished_prd else None
+
+        next_success = prd.filter(F.col("was_successful") == True).select(
+            F.col("environment").alias("success_env"), "first_success_at"
+        )
+        restores = (
+            failed.join(
+                next_success,
+                (F.col("environment") == F.col("success_env"))
+                & (F.col("first_success_at") > F.col("failed_at")),
+                "left",
+            )
+            .groupBy("deployment_id", "failed_at")
+            .agg(F.min("first_success_at").alias("restored_at"))
+            .filter(F.col("restored_at").isNotNull())
+        )
+        restore_stats = restores.agg(
+            F.count("*").alias("restored"),
+            F.avg(
+                (F.unix_timestamp("restored_at") - F.unix_timestamp("failed_at")) / 3600.0
+            ).alias("avg_h"),
+        ).collect()[0]
+        restored = int(restore_stats["restored"] or 0)
+        time_to_restore_h = restore_stats["avg_h"]
 
         # ---- Flaky jobs (computed by gold_metrics) -----------------------
         flaky_count = None
@@ -296,8 +381,8 @@ def main() -> None:
                 median_lead_h is not None,
                 period_start,
                 period_end,
-                f"APPROXIMATION: first_success_at - earliest CI started_at on same sha; "
-                f"{matched}/{successful_prd} deployments matched a build (commit timestamp absent)",
+                f"APPROXIMATION by date: merge on main -> next production deployment; "
+                f"median over {shipped} merges shipped by {matched}/{successful_prd} deployments",
             ),
             _metric(
                 "lead_time_avg_hours",
@@ -306,26 +391,27 @@ def main() -> None:
                 avg_lead_h is not None,
                 period_start,
                 period_end,
-                f"APPROXIMATION over {matched}/{successful_prd} matched deployments",
+                f"APPROXIMATION by date, average over {shipped} merges",
             ),
             _metric(
                 "change_failure_rate",
-                None,
+                change_failure_rate,
                 "ratio",
-                False,
+                change_failure_rate is not None,
                 period_start,
                 period_end,
-                "NOT AVAILABLE: only 2 failed deployments and no incident/rollback events "
-                "in the GitHub deployment topics",
+                f"{failed_prd} failed / {finished_prd} finished production deployments "
+                "(failed = failure/error status and never successful)",
             ),
             _metric(
                 "time_to_restore_hours",
-                None,
+                time_to_restore_h,
                 "hours",
-                False,
+                time_to_restore_h is not None,
                 period_start,
                 period_end,
-                "NOT AVAILABLE: no incident/recovery events are collected from GitHub",
+                f"average time from a failed production deployment to the next successful "
+                f"one in the same environment ({restored}/{failed_prd} failures restored)",
             ),
             _metric(
                 "flaky_test_jobs",
@@ -355,6 +441,7 @@ def main() -> None:
 
         builds.unpersist()
         deployments.unpersist()
+        shipped_merges.unpersist()
 
     except Exception as exc:
         print(f"[ERROR] gold_dora job failed: {exc}")
