@@ -159,7 +159,7 @@ def main() -> None:
         )
         matched = lead.filter(F.col("lead_time_seconds").isNotNull()).count()
         ok &= check(
-            matched > 0,
+            matched > 0 or expected_prod == 0,
             "gold_dora_lead_time has approximated lead times",
             f"{matched}/{expected_prod} deployments matched a build",
         )
