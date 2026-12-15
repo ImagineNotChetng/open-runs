@@ -1,5 +1,9 @@
 """Read-only verification of the Gold Hudi tables produced by the analytics jobs.
 
+The expected values are recomputed from the Silver tables with the same rules as
+the Gold jobs, so the checks stay valid when live collection adds new runs,
+jobs or deployments (no fixed snapshot counts).
+
 Usage:
     spark-submit tools/verify_gold.py
 """
@@ -8,7 +12,7 @@ import sys
 
 from pyspark.sql import functions as F
 
-from gold_common import read_gold
+from gold_common import load_silver, read_gold
 from spark_session import get_spark
 
 EXPECTED_TABLES = [
@@ -47,19 +51,40 @@ def main() -> None:
     ok = True
 
     try:
+        # ---- Expected values, recomputed from Silver ------------------------
+        builds = load_silver(spark, "silver_builds")
+        tests = load_silver(spark, "silver_tests")
+        deployments = load_silver(spark, "silver_deployments")
+
+        expected_success = builds.filter(F.col("conclusion") == "success").count()
+        expected_failure = builds.filter(F.col("conclusion") == "failure").count()
+        expected_workflows = builds.select("workflow").distinct().count()
+        expected_job_names = tests.select("job_name").distinct().count()
+        expected_prod = deployments.filter(
+            F.col("is_prd_environment") & F.col("was_successful")
+        ).count()
+        print(
+            f"       Silver reference: success={expected_success}, failure={expected_failure}, "
+            f"workflows={expected_workflows}, job_names={expected_job_names}, "
+            f"successful_prod_deployments={expected_prod}"
+        )
+
         # ---- Build success -------------------------------------------------
         summary = read_gold(spark, "gold_build_workflow_summary")
-        total_success = summary.agg(F.sum("successes")).first()[0]
-        total_failure = summary.agg(F.sum("failures")).first()[0]
+        total_success = summary.agg(F.sum("successes")).first()[0] or 0
+        total_failure = summary.agg(F.sum("failures")).first()[0] or 0
         total_completed = total_success + total_failure
         ok &= check(
-            total_success == 5857 and total_failure == 808,
+            total_success == expected_success and total_failure == expected_failure,
             "gold_build_workflow_summary success/failure totals match Silver",
-            f"success={total_success}, failure={total_failure}, rate={total_success / total_completed:.4f}",
+            f"success={total_success}/{expected_success}, failure={total_failure}/{expected_failure}, "
+            f"rate={(total_success / total_completed) if total_completed else 0:.4f}",
         )
         ok &= check(
-            summary.filter(F.col("workflow") == "CI - Node.js").count() == 1,
-            "gold_build_workflow_summary has one row per workflow",
+            summary.count() == expected_workflows
+            and summary.select("workflow").distinct().count() == summary.count(),
+            "gold_build_workflow_summary has one row per Silver workflow",
+            f"rows={summary.count()}, silver_workflows={expected_workflows}",
         )
 
         daily = read_gold(spark, "gold_build_success_daily")
@@ -76,7 +101,11 @@ def main() -> None:
 
         # ---- Flaky jobs ----------------------------------------------------
         flaky = read_gold(spark, "gold_flaky_jobs")
-        ok &= check(flaky.count() == 73, "gold_flaky_jobs covers 73 distinct job names", f"rows={flaky.count()}")
+        ok &= check(
+            flaky.count() == expected_job_names,
+            "gold_flaky_jobs covers every distinct Silver job name",
+            f"rows={flaky.count()}, silver_job_names={expected_job_names}",
+        )
         ok &= check(
             flaky.select("job_name").distinct().count() == flaky.count(),
             "gold_flaky_jobs keys (job_name) are unique",
@@ -111,24 +140,28 @@ def main() -> None:
         dep_daily = read_gold(spark, "gold_dora_deployments_daily")
         dep_weekly = read_gold(spark, "gold_dora_deployments_weekly")
         lead = read_gold(spark, "gold_dora_lead_time")
+        daily_sum = dep_daily.agg(F.sum("deployments")).first()[0] or 0
+        weekly_sum = dep_weekly.agg(F.sum("deployments")).first()[0] or 0
         ok &= check(
-            dep_daily.agg(F.sum("deployments")).first()[0] == 144,
-            "gold_dora_deployments_daily sums to 144 successful prod deployments",
+            daily_sum == expected_prod,
+            "gold_dora_deployments_daily sums to the successful prod deployments in Silver",
+            f"sum={daily_sum}, silver={expected_prod}",
         )
         ok &= check(
-            dep_weekly.agg(F.sum("deployments")).first()[0] == 144,
-            "gold_dora_deployments_weekly sums to 144 successful prod deployments",
+            weekly_sum == expected_prod,
+            "gold_dora_deployments_weekly sums to the successful prod deployments in Silver",
+            f"sum={weekly_sum}, silver={expected_prod}",
         )
         ok &= check(
-            lead.count() == 144,
+            lead.count() == expected_prod,
             "gold_dora_lead_time has one row per successful prod deployment",
-            f"rows={lead.count()}",
+            f"rows={lead.count()}, silver={expected_prod}",
         )
         matched = lead.filter(F.col("lead_time_seconds").isNotNull()).count()
         ok &= check(
             matched > 0,
             "gold_dora_lead_time has approximated lead times",
-            f"{matched}/144 deployments matched a build",
+            f"{matched}/{expected_prod} deployments matched a build",
         )
         ok &= check(
             lead.filter(F.col("lead_time_seconds") < 0).count() == 0,
