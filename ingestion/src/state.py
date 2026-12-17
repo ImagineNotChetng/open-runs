@@ -6,9 +6,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from github_client import OWNER, REPO
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-DB_PATH = PROJECT_ROOT / "ingestion" / "state" / "collector.db"
+DB_PATH = PROJECT_ROOT / "ingestion" / "state" / f"owner-{OWNER}" / f"repo-{REPO}" / "collector.db"
 
 
 def open_state():

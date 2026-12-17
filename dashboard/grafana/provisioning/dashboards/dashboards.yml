@@ -3,7 +3,7 @@ apiVersion: 1
 
 providers:
   - name: cicd-dashboards
-    folder: CI/CD Quality
+    folder: Open Runs
     type: file
     disableDeletion: true      # cannot be deleted from the UI
     allowUiUpdates: true       # can be edited in the UI (then export the JSON back to Git)

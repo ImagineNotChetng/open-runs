@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="76" height="28" viewBox="0 0 76 28" role="img" aria-labelledby="title">
+<title id="title">Kafka</title>
+<rect x=".5" y=".5" width="75" height="27" rx="5" fill="#0B1525" stroke="#344456"/>
+<g transform="translate(7 4)" fill="none" stroke="#35E4C0" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="M7 10l6-5m-6 5 6 5"/><circle cx="5" cy="10" r="3"/><circle cx="15" cy="4" r="2.5"/><circle cx="15" cy="16" r="2.5"/></g>
+<text x="33" y="19" font-family="Arial, sans-serif" font-weight="bold" font-size="14" fill="#F5FAFF">Kafka</text>
+</svg>

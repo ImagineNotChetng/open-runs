@@ -2,7 +2,7 @@
 
 ## 1. Overview & Architecture
 
-This folder (`lakehouse/`, owned by **Mohamed**) implements the **Data Lake (Bronze)** and **Lakehouse (Silver)** layers of the CI/CD Quality Monitoring platform for `freeCodeCamp/freeCodeCamp`:
+This folder (`lakehouse/`, owned by **Mohamed**) implements the **Data Lake (Bronze)** and **Lakehouse (Silver)** layers of the Open Runs platform. The examples use `freeCodeCamp/freeCodeCamp`:
 
 1. **MinIO S3 Storage (`lakehouse-minio`)**: Hosts the `cicd-lakehouse` S3 bucket for raw Bronze Parquet data, Silver Apache Hudi tables, and Spark Structured Streaming checkpoints.
 2. **Bronze Layer (`s3a://cicd-lakehouse/bronze/<topic>/`)**: Spark Structured Streaming reads `builds`, `tests` and `deployments` every 10 seconds. It starts at the earliest available offsets on first use and resumes from checkpoints on restart. Append-only Parquet files preserve `raw_json` and Kafka metadata.
@@ -107,7 +107,7 @@ lakehouse/
 
 ## 3. Quick Start from Zero (Copy-Paste Commands)
 
-Run all commands from the **repository root** (`suivi-qualite-cicd/`):
+Run all commands from the **repository root**:
 
 ### Step 1 — Start Kafka and Replay the Historical Snapshot (if not already seeded)
 
@@ -359,7 +359,7 @@ The counts and example IDs elsewhere in this guide describe the November snapsho
 3. **Missing Commit Timestamp for DORA Lead Time & Missing Incident Data for CFR/MTTR**:
    - As documented in Section 5.4, exact commit timestamps (`commits/{sha}`) and production incident/recovery events are not part of the 3 Kafka topics.
 4. **`is_prd_environment` Prefix Assumption**:
-   - Because GitHub returns `production_environment = False` on every deployment in `freeCodeCamp/freeCodeCamp`, `is_prd_environment` is derived from `environment.startswith('prd-')` (`prd-clients`, `prd-api`).
+   - Production includes deployments with the GitHub production flag, names beginning with `prd-` and names listed in `PRODUCTION_ENVIRONMENTS`.
 5. **Late Records Across Separate Hudi Commits (`tools/demo_upsert.py` Batch 3)**:
    - A late record (older `updated_at`) written in a **separate Hudi commit** overwrote the newer row (observed in `tools/demo_upsert.py` Batch 3: `status` went back from `'completed'` to `'queued'`).
    - The Hudi `precombine` field only protects within one write batch.

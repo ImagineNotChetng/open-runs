@@ -1,6 +1,6 @@
 {
   "uid": "cicd-quality",
-  "title": "CI/CD Quality — freeCodeCamp",
+  "title": "Open Runs",
   "description": "Stabilité des builds, jobs instables, indicateurs DORA et prédiction d'échec (projet IL-10).",
   "tags": [
     "cicd",
@@ -32,11 +32,7 @@
         "includeAll": false,
         "multi": false,
         "sort": 0,
-        "current": {
-          "selected": true,
-          "text": "CI - Node.js",
-          "value": "CI - Node.js"
-        }
+        "current": {}
       }
     ]
   },
@@ -47,7 +43,7 @@
     {
       "type": "row",
       "id": 100,
-      "title": "0. Alerte EF-12 — CI - Node.js sur main",
+      "title": "0. Alerte EF-12 — tous les workflows",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -60,7 +56,7 @@
     {
       "type": "stat",
       "id": 101,
-      "title": "CI - Node.js (main) — taux de réussite sur 24 h",
+      "title": "Tous les workflows — taux de réussite sur 24 h",
       "description": "Fenêtre = les 24 h qui précèdent le dernier run reçu. L'alerte se déclenche sous 80 %.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -82,7 +78,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH node_main AS (\n    SELECT started_at, conclusion\n    FROM ci_runs\n    WHERE workflow = 'CI - Node.js'\n      AND branch = 'main'\n      AND conclusion IN ('success', 'failure')\n)\nSELECT AVG(CASE WHEN conclusion = 'success' THEN 1.0 ELSE 0.0 END) AS success_rate_24h\nFROM node_main\nWHERE started_at > (SELECT MAX(started_at) FROM node_main) - INTERVAL '24 hours'"
+          "rawSql": "WITH eligible_runs AS (\n    SELECT started_at, conclusion\n    FROM ci_runs\n    WHERE conclusion IN ('success', 'failure')\n)\nSELECT AVG(CASE WHEN conclusion = 'success' THEN 1.0 ELSE 0.0 END) AS success_rate_24h\nFROM eligible_runs\nWHERE started_at > (SELECT MAX(started_at) FROM eligible_runs) - INTERVAL '24 hours'"
         }
       ],
       "fieldConfig": {
@@ -139,7 +135,7 @@
         "maxItems": 10,
         "sortOrder": 1,
         "dashboardAlerts": false,
-        "alertName": "CI - Node.js",
+        "alertName": "Tous les workflows",
         "alertInstanceLabelFilter": "",
         "folder": null,
         "stateFilter": {
@@ -436,7 +432,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "SELECT median_duration_s FROM gold_build_workflow_summary WHERE workflow = '$workflow'"
+          "rawSql": "SELECT median_duration_s FROM gold_build_workflow_summary WHERE workflow = ${workflow:sqlstring}"
         }
       ],
       "fieldConfig": {
@@ -496,7 +492,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "SELECT success_rate FROM gold_build_workflow_summary WHERE workflow = '$workflow'"
+          "rawSql": "SELECT success_rate FROM gold_build_workflow_summary WHERE workflow = ${workflow:sqlstring}"
         }
       ],
       "fieldConfig": {
@@ -576,7 +572,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "time_series",
-          "rawSql": "SELECT run_date::timestamp AS time, success_rate AS \"$workflow\"\nFROM gold_build_success_daily\nWHERE workflow = '$workflow' AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
+          "rawSql": "SELECT run_date::timestamp AS time, success_rate AS \"Success rate\"\nFROM gold_build_success_daily\nWHERE workflow = ${workflow:sqlstring} AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -655,7 +651,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "time_series",
-          "rawSql": "SELECT run_date::timestamp AS time,\n       successes AS \"Succès\", failures AS \"Échecs\", excluded_runs AS \"Exclus\"\nFROM gold_build_success_daily\nWHERE workflow = '$workflow' AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
+          "rawSql": "SELECT run_date::timestamp AS time,\n       successes AS \"Succès\", failures AS \"Échecs\", excluded_runs AS \"Exclus\"\nFROM gold_build_success_daily\nWHERE workflow = ${workflow:sqlstring} AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -727,7 +723,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "time_series",
-          "rawSql": "SELECT run_date::timestamp AS time,\n       median_duration_s AS \"Médiane\", p90_duration_s AS \"P90\"\nFROM gold_build_duration_daily\nWHERE workflow = '$workflow' AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
+          "rawSql": "SELECT run_date::timestamp AS time,\n       median_duration_s AS \"Médiane\", p90_duration_s AS \"P90\"\nFROM gold_build_duration_daily\nWHERE workflow = ${workflow:sqlstring} AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -1267,7 +1263,7 @@
       "type": "stat",
       "id": 19,
       "title": "Fréquence de déploiement",
-      "description": "Déploiements réussis en production (prd-*) par jour.",
+      "description": "Déploiements réussis en production par jour.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"
@@ -1449,7 +1445,7 @@
       "type": "stat",
       "id": 22,
       "title": "Taux d'échec des changements",
-      "description": "Non calculable : seulement 2 déploiements en échec et aucun incident/rollback dans les données.",
+      "description": "Non calculable : aucun incident/rollback dans les données.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"

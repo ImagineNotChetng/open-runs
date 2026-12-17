@@ -1,10 +1,10 @@
-"""Gold layer: MLlib build-failure prediction for `CI - Node.js`.
+"""Gold layer: MLlib build-failure prediction for a selected workflow.
 
 Binary classification: will a build succeed (0) or fail (1)?
 
 Features (cahier des charges section 8):
 - event type: push vs pull_request (pull_request/pull_request_target = 1)
-- branch: main vs other
+- branch: configured default vs other
 - hour of day and day of week of the run
 - previous run result (lag of the label)
 - failure rate over the previous 10 runs
@@ -37,7 +37,7 @@ from pyspark.sql.types import (
 )
 
 from gold_common import load_silver, write_gold
-from gold_config import ML_WORKFLOW
+from gold_config import DEFAULT_BRANCH, ML_WORKFLOW
 from spark_session import get_spark
 
 FEATURES = [
@@ -71,10 +71,9 @@ METRICS_SCHEMA = StructType(
 )
 
 
-def build_dataset(spark):
-    builds = load_silver(spark, "silver_builds")
+def build_dataset(builds, workflow):
     node = (
-        builds.filter(F.col("workflow") == ML_WORKFLOW)
+        builds.filter(F.col("workflow") == workflow)
         .filter(F.col("conclusion").isin("success", "failure"))
         .filter(F.col("started_at").isNotNull() | F.col("created_at").isNotNull())
         .withColumn("label", F.when(F.col("conclusion") == "failure", 1).otherwise(0))
@@ -93,7 +92,7 @@ def build_dataset(spark):
         )
         .withColumn(
             "branch_is_main",
-            F.when(F.col("branch") == "main", 1).otherwise(0),
+            F.when(F.col("branch") == DEFAULT_BRANCH, 1).otherwise(0),
         )
         .withColumn("hour_of_day", F.hour("event_time"))
         .withColumn("day_of_week", F.dayofweek("event_time"))
@@ -115,7 +114,7 @@ def build_dataset(spark):
     )
 
 
-def evaluate_predictions(pred, model_name, train_rows, test_rows):
+def evaluate_predictions(pred, model_name, train_rows, test_rows, workflow):
     total = pred.count()
     tp = pred.filter((F.col("label") == 1) & (F.col("prediction") == 1.0)).count()
     tn = pred.filter((F.col("label") == 0) & (F.col("prediction") == 0.0)).count()
@@ -144,7 +143,7 @@ def evaluate_predictions(pred, model_name, train_rows, test_rows):
 
     return {
         "model_name": model_name,
-        "workflow": ML_WORKFLOW,
+        "workflow": workflow,
         "train_rows": int(train_rows),
         "test_rows": int(test_rows),
         "auc": float(auc),
@@ -160,20 +159,41 @@ def evaluate_predictions(pred, model_name, train_rows, test_rows):
     }
 
 
+def skip_training(spark, reason):
+    print(f"[SKIP] {reason}. No new predictions.")
+    # Keep the dashboard schema available even before the first successful fit.
+    predictions = """model_name string, run_id bigint, run_attempt int,
+        event_time timestamp, run_date date, event string, branch string,
+        actual_failure int, predicted_failure int, failure_probability double, split string"""
+    write_gold(spark, spark.createDataFrame([], METRICS_SCHEMA),
+               "gold_ml_failure_metrics", "model_name")
+    write_gold(spark, spark.createDataFrame([], predictions),
+               "gold_ml_failure_predictions", "model_name,run_id,run_attempt")
+    spark.stop()
+
+
 def main() -> None:
     print("=" * 60)
-    print(f"GOLD ML: build failure prediction for workflow '{ML_WORKFLOW}'")
+    print("GOLD ML: build failure prediction")
     print("=" * 60)
 
     spark = get_spark("gold-ml-failure")
     spark.sparkContext.setLogLevel("WARN")
 
     try:
-        dataset = build_dataset(spark).cache()
+        builds = load_silver(spark, "silver_builds")
+        workflow = ML_WORKFLOW
+        if not workflow:
+            busiest = (builds.filter(F.col("conclusion").isin("success", "failure"))
+                       .groupBy("workflow").count()
+                       .orderBy(F.desc("count"), "workflow").first())
+            workflow = busiest.workflow if busiest else ""
+        print(f"[INFO] Selected workflow: {workflow!r}")
+        dataset = build_dataset(builds, workflow).cache()
         total = dataset.count()
         print(f"[INFO] ML dataset rows (success/failure only): {total}")
         if total < 50:
-            raise RuntimeError(f"Not enough rows to train a model (found {total})")
+            return skip_training(spark, "Need at least 50 completed runs")
 
         train_n = int(total * TRAIN_FRACTION)
         split_window = Window.orderBy("event_time", "run_id", "run_attempt")
@@ -183,6 +203,9 @@ def main() -> None:
         train_rows = train_df.count()
         test_rows = test_df.count()
         print(f"[INFO] chronological split -> train={train_rows}, test={test_rows}")
+
+        if any(part.select("label").distinct().count() < 2 for part in (train_df, test_df)):
+            return skip_training(spark, "Need successes and failures in both splits")
 
         assembler = VectorAssembler(inputCols=FEATURES, outputCol="features")
 
@@ -211,7 +234,7 @@ def main() -> None:
             pred = model.transform(test_vec)
 
             metrics_rows.append(
-                evaluate_predictions(pred, name, train_rows, test_rows)
+                evaluate_predictions(pred, name, train_rows, test_rows, workflow)
             )
 
             prediction_frames.append(

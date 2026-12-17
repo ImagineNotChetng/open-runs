@@ -9,6 +9,7 @@ import sys
 from functools import reduce
 from operator import and_, or_
 
+from silver_common import is_production, read_bronze
 from config import bronze_path, silver_path
 from pyspark.sql import Window
 from pyspark.sql import functions as F
@@ -129,7 +130,7 @@ def expected_rows(bronze, topic):
                 "first_success_at",
                 F.array_min(F.transform(successes, lambda s: s.created_at)),
             )
-            .withColumn("is_prd_environment", F.col("environment").startswith("prd-"))
+            .withColumn("is_prd_environment", is_production())
             .withColumn(
                 "event_ts", F.coalesce("latest_status_at", "updated_at", "created_at")
             )
@@ -258,7 +259,7 @@ def verify_table(spark, topic):
         *[c for c in raw.columns if not c.startswith("_hoodie_")]
     ).cache()
     try:
-        bronze = spark.read.parquet(bronze_path(topic))
+        bronze = read_bronze(spark, bronze_path(topic))
         if not verify_frames(topic, bronze, silver):
             return False
         if topic == "tests":

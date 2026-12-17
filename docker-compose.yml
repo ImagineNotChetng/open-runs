@@ -1,5 +1,5 @@
 # =============================================================================
-#  CI/CD Quality platform (IL-10) — the WHOLE platform in one command:
+#  Open Runs platform (IL-10) — the WHOLE platform in one command:
 #
 #      docker compose up -d
 #
@@ -163,21 +163,20 @@ services:
       postgres:
         condition: service_healthy
 
-# The SAME volume names as the module compose files, so data is kept whether the
-# platform is started from this file or from the module files.
+# Keep persistent data separate when switching repositories.
 volumes:
   kafka_data:
-    name: ingestion_kafka_data
+    name: cicd_${GITHUB_OWNER:-freeCodeCamp}.${GITHUB_REPO:-freeCodeCamp}_ingestion_kafka_data
   lakehouse_minio_data:
-    name: lakehouse_lakehouse_minio_data
+    name: cicd_${GITHUB_OWNER:-freeCodeCamp}.${GITHUB_REPO:-freeCodeCamp}_lakehouse_lakehouse_minio_data
   lakehouse_ivy_cache:
     name: lakehouse_lakehouse_ivy_cache
   postgres_data:
-    name: orchestration_postgres_data
+    name: cicd_${GITHUB_OWNER:-freeCodeCamp}.${GITHUB_REPO:-freeCodeCamp}_orchestration_postgres_data
   airflow_logs:
-    name: orchestration_airflow_logs
+    name: cicd_${GITHUB_OWNER:-freeCodeCamp}.${GITHUB_REPO:-freeCodeCamp}_orchestration_airflow_logs
   grafana_data:
-    name: orchestration_grafana_data
+    name: cicd_${GITHUB_OWNER:-freeCodeCamp}.${GITHUB_REPO:-freeCodeCamp}_orchestration_grafana_data
 
 # One network for every container (Spark task containers started by Airflow join it too).
 networks:

@@ -2,7 +2,7 @@
 
 Why: Grafana cannot read Hudi files. This job copies every Gold table into the
 `cicd_gold` database, plus one run-level table (`ci_runs`) needed by the
-EF-12 alert (success rate of "CI - Node.js" on main over 24 h).
+EF-12 alert (repository success rate over 24 h).
 
 Idempotent: each table is overwritten with mode("overwrite") + truncate=true,
 so re-running the job gives the same result and keeps the table (and the
@@ -81,7 +81,7 @@ def main():
         written = write_postgres(df, table)
         status = "OK" if written == expected else "MISMATCH"
         print(f"[{status}] {table:32s} source={expected:>6} postgres={written:>6}")
-        if written != expected or expected == 0:
+        if written != expected or (expected == 0 and table == "ci_runs"):
             errors.append(table)
 
     spark.stop()

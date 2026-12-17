@@ -1,148 +1,123 @@
-# Suivi de la qualité CI/CD — Big Data (IL-10)
+**English** · [Français](docs/README.fr.md) · [العربية](docs/README.ar.md) · [Español](docs/README.es.md) · [简体中文](docs/README.zh-CN.md)
 
-Plateforme Big Data qui récupère les résultats des pipelines CI/CD (GitHub Actions) du dépôt
-open source [freeCodeCamp/freeCodeCamp](https://github.com/freeCodeCamp/freeCodeCamp) pour
-**mesurer la stabilité du projet, repérer les jobs instables (flaky), calculer les indicateurs
-DORA et prédire l'échec d'un build**. Les résultats sont affichés dans Grafana.
+<h1 align="center"><img src="docs/assets/banner.svg" width="100%" alt="Open Runs"></h1>
 
-## Architecture
+<p align="center" dir="ltr">
+  <a href="https://github.com/b4d5hub/open-runs/actions/workflows/collector.yml"><img src="https://github.com/b4d5hub/open-runs/actions/workflows/collector.yml/badge.svg?branch=main" height="28" alt="Collector CI"></a>
+  <a href="LICENSE"><img src="docs/assets/badges/license.svg" alt="MIT"></a>
+  <a href="ingestion/README.md"><img src="docs/assets/badges/python.svg" alt="Python 3.10+"></a>
+  <a href="ingestion/compose.kafka.yml"><img src="docs/assets/badges/kafka.svg" alt="Kafka"></a>
+  <a href="analytics/README.md"><img src="docs/assets/badges/spark.svg" alt="Spark"></a>
+  <a href="orchestration/README.md"><img src="docs/assets/badges/airflow.svg" alt="Airflow"></a>
+  <a href="dashboard/README.md"><img src="docs/assets/badges/grafana.svg" alt="Grafana"></a>
+  <a href="docker-compose.yml"><img src="docs/assets/badges/docker.svg" alt="Docker"></a>
+</p>
 
-```text
-API GitHub ──► Collecteur Python ──► Kafka (builds / tests / deployments)
-                                        │  Spark Structured Streaming
-                                        ▼
-                         MinIO — Bronze (Parquet brut)
-                                        │  Spark (nettoyage, dédoublonnage, upserts)
-                                        ▼
-                         MinIO — Silver (tables Hudi)
-                                        │  Spark SQL + MLlib
-                                        ▼
-                         MinIO — Gold (tables Hudi : stabilité, flaky, DORA, ML)
-                                        │  export JDBC
-                                        ▼
-                         PostgreSQL ──► Grafana (tableau de bord + alerte)
+**GitHub Actions analytics**
 
-Spark alimente Bronze en continu. Airflow vérifie Bronze puis orchestre Silver → Gold → PostgreSQL.
-Docker Compose lance toute la plateforme avec une seule commande.
-```
+Track the reliability of GitHub Actions workflows for one GitHub.com repository at a time. Compare success rates and durations, investigate jobs that fail and pass on the same commit, and explore deployment frequency and build failure predictions in Grafana.
 
-| Couche | Outil | Dossier | Documentation |
-|---|---|---|---|
-| Ingestion | Collecteur Python + Kafka | `ingestion/` | [ingestion/README.md](ingestion/README.md) |
-| Data Lake / Lakehouse | MinIO + Hudi (Bronze, Silver) | `lakehouse/` | [lakehouse/README.md](lakehouse/README.md) |
-| Traitement | Spark SQL, DataFrames, MLlib (Gold) | `analytics/` | [analytics/README.md](analytics/README.md) |
-| Orchestration | Airflow + export PostgreSQL | `orchestration/` | [orchestration/README.md](orchestration/README.md) |
-| Restitution | Grafana + alerte | `dashboard/` | [dashboard/README.md](dashboard/README.md) |
+The default example is [freeCodeCamp/freeCodeCamp](https://github.com/freeCodeCamp/freeCodeCamp). To analyze another project, set its owner and repository name in `.env`. The project needs accessible Actions runs in the collection window. GitHub Deployments are optional.
 
-## Équipe
+## Quick start
 
-| Membre | Partie | Besoins |
-|---|---|---|
-| Badr Eddine OUAJIH | API GitHub, collecteur, topics Kafka | EF-01 à EF-03 |
-| Mohamed OUABEN | MinIO, Bronze, tables Hudi Silver | EF-04, EF-05 |
-| Kamal ZAITAR | Gold, DORA, jobs instables, MLlib | EF-06 à EF-09 |
-| Youssef Alahyane | Docker Compose, Airflow, PostgreSQL, Grafana, alerte | EF-10 à EF-12 |
+Use Docker with Compose v2 and Linux containers. On Windows, we recommend a 16 GB machine with at least 8 GB available to Docker Desktop through WSL2. Run the commands from the repository root.
 
-## Lancer la plateforme
+### 1. Choose a repository
 
-### Prérequis
-
-- Docker Desktop (au moins 8 Go de RAM pour WSL2 ; ordinateur de 16 Go)
-- Un jeton GitHub de lecture pour la collecte en direct.
-- Pour la démonstration sur archive uniquement, Python 3.10+ et le ZIP de l'équipe dans `ingestion/history/`.
-
-### 1. Configuration
+Copy `.env.example` to `.env` once. Keep an existing configuration if you have one.
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Remplir `GITHUB_TOKEN` et les mots de passe dans `.env` (PostgreSQL, Airflow, Grafana). Le fichier `.env` n'est
-jamais envoyé sur Git. Clé secrète Airflow :
-`python -c "import secrets; print(secrets.token_hex(32))"`
+On Linux or macOS, run `cp -n .env.example .env`. For example, to analyze [pallets/flask](https://github.com/pallets/flask), edit these lines in `.env`:
 
-### 2. Démarrage — une seule commande
+```dotenv
+GITHUB_OWNER=pallets
+GITHUB_REPO=flask
+DEFAULT_BRANCH=main
+```
 
-Choisir un seul mode. Pour la démo sur archive, remplacer la commande ci-dessous par
-`docker compose up -d --build --scale github-collector=0` dès le premier démarrage.
+Set `GITHUB_TOKEN` to a token with read access to Actions and Deployments for the selected repository. For private projects, make sure the token can access that repository. Replace the sample passwords and set a random `AIRFLOW_SECRET_KEY` before startup. You can generate a key with `python -c "import secrets; print(secrets.token_hex(32))"`. Keep `.env` private.
 
-```powershell
+| Optional setting | Default | Effect |
+| --- | --- | --- |
+| `BACKFILL_MONTHS` | `2` | Calendar months of history on the first live scan |
+| `POLL_INTERVAL_SECONDS` | `300` | Time between live scans |
+| `DEFAULT_BRANCH` | `main` | Branch used for the model's default-branch feature. All branches are collected. |
+| `ML_WORKFLOW` | blank | Train on the workflow with the most success/failure runs, or enter an exact workflow name |
+| `PRODUCTION_ENVIRONMENTS` | `production,prod` | Additional case-insensitive names. GitHub's production flag and the `prd-` prefix also count. |
+
+### 2. Start collection
+
+```sh
+docker compose config --quiet
 docker compose up -d --build
-```
-
-Le premier lancement construit l'image Spark utilisée par Airflow (avec toutes les dépendances
-téléchargées une fois). La collecte en direct nécessite une connexion à GitHub.
-
-```powershell
 docker compose ps -a
+docker compose logs -f github-collector
 ```
 
-`kafka-volume-init`, `kafka-topics-init`, `pipeline-image` et `airflow-init` sont **Exited (0)** (tâches d'initialisation) ;
-tous les autres services sont **Up** / **healthy**.
+The initial build downloads the Spark dependencies. The initialization services `kafka-volume-init`, `kafka-topics-init`, `pipeline-image` and `airflow-init` should exit with code 0. Wait for the collector to log a workflow checkpoint. Press Ctrl+C to leave the log view.
 
-### 3. Vérifier les données dans Kafka
+Check the `builds` topic in [Kafka UI](http://localhost:8085) and look for Parquet data under `cicd-lakehouse/bronze/builds/` in [MinIO](http://localhost:9101). If no builds arrive, check the owner, repository, token permissions and the dates of recent Actions runs. Check `docker compose logs bronze-stream` if Kafka contains builds but MinIO does not.
 
-**En direct**, suivre `docker compose logs -f github-collector`. Sur une nouvelle installation,
-le collecteur charge deux mois puis interroge GitHub toutes les cinq minutes. Avec une base
-existante, il reprend aux derniers points de contrôle. Attendre la fin du premier cycle pour
-les deux flux et vérifier `builds`, `tests` et `deployments` dans [Kafka UI](http://localhost:8085).
-Passer ensuite à l'étape 4.
+### 3. Populate Grafana
 
-**Sur archive uniquement**, avec un Kafka vide et le collecteur arrêté, exécuter une seule fois les commandes suivantes.
+1. Open [Airflow](http://localhost:8081) with the admin credentials from `.env`.
+2. Enable and trigger `cicd_daily_pipeline`. Wait for `export_postgres` to succeed. The first run took about 15–20 minutes on the team's setup.
+3. Enable `cicd_weekly_ml_retrain` to refresh predictions as new history arrives.
+4. Open [Grafana](http://localhost:3000) and select **Open Runs**. Choose a workflow and a time range covering your data. Dashboard labels are in French.
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+Bronze reads Kafka every ten seconds. The daily DAG refreshes the dashboard data at 02:00 UTC. Trigger it manually for an earlier refresh.
+
+### Switching repositories
+
+Wait for running Airflow tasks to finish, then run `docker compose down` **before** editing `.env`. Change the owner, repository, token and optional settings, then repeat steps 2 and 3. Use consistent spelling and capitalization to resume the same dataset.
+
+The root Compose stack separates Kafka, MinIO, PostgreSQL, Airflow logs, Grafana and collector checkpoints by repository. Services share local ports and a Docker network, so run one stack at a time. Older installations and standalone module stacks use different storage names. Their data stays in place and the new stack starts a fresh collection. Avoid `docker compose down -v` unless you intend to delete volumes.
+
+## Reading the results
+
+- **Build success** divides successful attempts by successes plus failures. Cancelled and skipped runs do not affect the rate. Duration uses the last update time as an approximation and excludes values over 24 hours.
+- **Flaky jobs** are GitHub Actions jobs, not individual tests. A failure counts as flaky when the same job also passed on the same commit. A job is flagged after at least 20 eligible executions and a score above 5%.
+- **Deployment frequency** uses successful production deployments. Lead time estimates the interval from the first CI start on the same SHA to deployment success. Missing deployments or unmatched commits leave those measurements unavailable. Incident and recovery data are unavailable.
+- **Failure prediction** compares logistic regression and random forest on a chronological 80/20 split. Training needs at least 50 eligible runs and both outcomes in each split. A skipped training run produces no new predictions.
+- **Alert** covers all workflows and branches. It evaluates the latest 24 hours of eligible run data against an 80% success threshold, independently of the dashboard workflow selector.
+
+### Reference dataset
+
+The team's freeCodeCamp snapshot from September 17 to November 17, 2026 had 5,857 successful and 808 failed attempts (87.9% success). One job, `Check PR Template`, exceeded the flakiness threshold. The team measured 2.67 production deployments per day, estimated median lead time of 3.8 hours and a random forest AUC of 0.704. These figures describe that historical dataset only.
+
+To replay the team's archive, use a fresh freeCodeCamp dataset and start with `docker compose up -d --build --scale github-collector=0` in step 2. The ZIP is distributed separately. With Python 3.10+ in a virtual environment, run the following once, then continue to step 3.
+
+```sh
 python -m pip install -r ingestion/requirements.txt
 python ingestion/history/kafka_history.py replay ingestion/history/github-actions-history.zip
 ```
 
-Résultat attendu : `builds=7441, tests=22747, deployments=306`.
+The original archive contains 7,441 builds, 22,747 jobs and 306 deployments.
 
-### 4. Lancer le pipeline
+## Architecture
 
-Le service `bronze-stream` lit les trois topics toutes les 10 secondes, y compris en mode archive.
-Suivre `docker compose logs -f bronze-stream`. Avant la première exécution du DAG, vérifier
-les fichiers Parquet de chaque topic dans MinIO, sous `cicd-lakehouse/bronze/`.
-Le délai cible de moins d'une minute commence à l'arrivée dans Kafka. Grafana reste alimenté par le DAG quotidien.
-
-Dans Airflow (http://localhost:8081) : activer puis lancer **`cicd_daily_pipeline`**
-(~15–20 min au premier lancement), puis activer **`cicd_weekly_ml_retrain`**.
-
-### 5. Consulter les résultats
-
-Ouvrir Grafana (http://localhost:3000) : le tableau de bord **CI/CD Quality — freeCodeCamp**
-s'affiche directement.
-
-## Services et ports
-
-| Service | URL / port |
-|---|---|
-| Kafka | `localhost:9092` |
-| Kafka UI | http://localhost:8085 |
-| MinIO (API / console) | `localhost:9100` / http://localhost:9101 |
-| Airflow | http://localhost:8081 |
-| PostgreSQL | `localhost:5432` |
-| Grafana | http://localhost:3000 |
-
-Tous les ports sont ouverts uniquement sur `127.0.0.1`.
-
-## Résultats principaux (données du 17/09 au 17/11/2026)
-
-| Indicateur | Valeur |
-|---|---|
-| Taux de réussite des builds | 87,9 % (5 857 succès / 808 échecs) |
-| Jobs instables détectés | 1 (`Check PR Template`, score 0,0997) |
-| Fréquence de déploiement en production | 2,67 par jour |
-| Délai de mise en production (médiane) | ~3,8 h (approximation) |
-| Taux d'échec des changements / temps de restauration | Non disponibles (2 déploiements en échec seulement) |
-| Prédiction d'échec (Random Forest) | AUC 0,704 (objectif ≥ 0,70) |
-
-## Commandes utiles
-
-```powershell
-docker compose down               # arrêter (les données sont conservées)
-docker compose down -v            # tout supprimer, données comprises
-docker compose build pipeline-image   # après une modification du code Spark
-docker compose logs -f airflow-scheduler
+```text
+GitHub Actions and Deployments
+  -> Python collector -> Kafka (builds, tests, deployments)
+  -> Spark Structured Streaming -> MinIO Bronze (raw Parquet)
+  -> Spark -> MinIO Silver (deduplicated Hudi tables)
+  -> Spark SQL and MLlib -> MinIO Gold (metrics and predictions)
+  -> PostgreSQL -> Grafana
 ```
+
+Airflow coordinates Silver, Gold, validation and export. Local API ports are Kafka 9092, MinIO 9100 and PostgreSQL 5432. Use `docker compose down` to stop the stack and retain data.
+
+| Module | Original team member | Responsibility |
+| --- | --- | --- |
+| [Ingestion](ingestion/README.md) | Badr Eddine OUAJIH | GitHub API and Kafka |
+| [Lakehouse](lakehouse/README.md) | Mohamed OUABEN | MinIO, Bronze and Silver |
+| [Analytics](analytics/README.md) | Kamal ZAITAR | Gold metrics, DORA and MLlib |
+| [Orchestration](orchestration/README.md) and [dashboard](dashboard/README.md) | Youssef Alahyane | Compose, Airflow, PostgreSQL and Grafana |
+
+## Contributing and license
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for local tests and pull request guidance. The source code is available under the [MIT License](LICENSE).

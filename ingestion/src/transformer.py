@@ -27,7 +27,7 @@ def transform_build(run):
 
     return {
         "run_id": run["id"],
-        "workflow": run.get("name"),
+        "workflow": run.get("name") or run.get("path") or str(run.get("workflow_id") or "Unnamed"),
         "run_attempt": run.get("run_attempt", 1),
         "event": run.get("event"),
         "branch": run.get("head_branch"),
@@ -58,7 +58,7 @@ def transform_job(job, run, attempt_number=None):
             attempt_number if attempt_number is not None else run.get("run_attempt", 1)
         ),
         "head_sha": run.get("head_sha"),
-        "job_name": job.get("name"),
+        "job_name": job.get("name") or "Unnamed job",
         "status": job.get("status"),
         "conclusion": job.get("conclusion"),
         "started_at": started_at,

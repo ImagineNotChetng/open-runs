@@ -12,6 +12,7 @@ import sys
 
 from pyspark.sql import functions as F
 
+from silver_common import read_bronze
 from config import bronze_path, silver_path
 from schemas import TESTS_SCHEMA, TIMESTAMP_FIELDS
 from silver_common import build_hudi_options, cast_utc_timestamps, deduplicate_batch
@@ -47,7 +48,7 @@ def main() -> None:
         dst_path = silver_path("silver_tests")
 
         parsed_df = (
-            spark.read.parquet(src_path)
+            read_bronze(spark, src_path)
             .withColumn("data", F.from_json(F.col("raw_json"), TESTS_SCHEMA))
             .select(
                 "data.*",

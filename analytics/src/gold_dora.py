@@ -277,7 +277,7 @@ def main() -> None:
                 deploy_per_day is not None,
                 period_start,
                 period_end,
-                f"{successful_prd} successful production deployments over {days_span} days "
+                f"{successful_prd} successful production deployments over {days_span or 0} days "
                 "(is_prd_environment AND was_successful)",
             ),
             _metric(
@@ -315,7 +315,7 @@ def main() -> None:
                 False,
                 period_start,
                 period_end,
-                "NOT AVAILABLE: only 2 failed deployments and no incident/rollback events "
+                "NOT AVAILABLE: no incident/rollback events "
                 "in the GitHub deployment topics",
             ),
             _metric(

@@ -7,7 +7,7 @@ from cicd_common import DEFAULT_ARGS, analytics_step, export_postgres_task
 
 with DAG(
     dag_id="cicd_weekly_ml_retrain",
-    description="Weekly retraining of the CI - Node.js failure-prediction model (MLlib)",
+    description="Weekly retraining of the selected workflow failure-prediction model (MLlib)",
     schedule="0 4 * * 1",                 # every Monday at 04:00 UTC (after the daily run)
     start_date=pendulum.datetime(2026, 12, 1, tz="UTC"),
     catchup=False,

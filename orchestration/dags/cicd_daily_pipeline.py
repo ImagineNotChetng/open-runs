@@ -42,6 +42,9 @@ with DAG(
                 MaxKeys=10,
             ).get("Contents", [])
             if not any(obj["Key"].split("/")[-1].split(".")[0].isdigit() for obj in objects):
+                if topic != "builds":
+                    print(f"No {topic} yet. Continuing with build metrics.")
+                    continue
                 raise RuntimeError(f"No committed Bronze batch for {topic}. Check bronze-stream logs.")
 
     bronze = check_bronze()

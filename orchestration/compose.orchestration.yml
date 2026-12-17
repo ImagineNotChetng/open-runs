@@ -11,6 +11,9 @@ x-airflow-common: &airflow-common
     AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:?Set AIRFLOW_SECRET_KEY in .env}
     AIRFLOW__WEBSERVER__WORKERS: "2"       # fewer gunicorn workers = less RAM
     # Read by dags/cicd_common.py
+    ML_WORKFLOW: ${ML_WORKFLOW:-}
+    DEFAULT_BRANCH: ${DEFAULT_BRANCH:-main}
+    PRODUCTION_ENVIRONMENTS: ${PRODUCTION_ENVIRONMENTS:-production,prod}
     PIPELINE_IMAGE: cicd-pipeline-spark:local
     DOCKER_URL: tcp://docker-proxy:2375
     PIPELINE_NETWORK: ${KAFKA_NETWORK:-ingestion_default}

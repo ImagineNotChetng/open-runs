@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="85" height="28" viewBox="0 0 85 28" role="img" aria-labelledby="title">
+<title id="title">Airflow</title>
+<rect x=".5" y=".5" width="84" height="27" rx="5" fill="#0B1525" stroke="#344456"/>
+<g transform="translate(7 4)" fill="none" stroke="#35E4C0" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="M3 6h10a2 2 0 1 0-2-2M2 10h14a2.5 2.5 0 1 0-2.5-2.5M5 14h7a2 2 0 1 1-2 2"/></g>
+<text x="33" y="19" font-family="Arial, sans-serif" font-weight="bold" font-size="14" fill="#F5FAFF">Airflow</text>
+</svg>

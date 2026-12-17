@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="77" height="28" viewBox="0 0 77 28" role="img" aria-labelledby="title">
+<title id="title">Spark</title>
+<rect x=".5" y=".5" width="76" height="27" rx="5" fill="#0B1525" stroke="#344456"/>
+<g transform="translate(7 4)" fill="none" stroke="#35E4C0" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="M12 2L3 11h6l-1 7 9-10h-6Z"/></g>
+<text x="33" y="19" font-family="Arial, sans-serif" font-weight="bold" font-size="14" fill="#F5FAFF">Spark</text>
+</svg>

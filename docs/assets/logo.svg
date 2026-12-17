@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" role="img" aria-labelledby="title">
+<title id="title">Open Runs</title>
+<g stroke="#007867" fill="none" stroke-linecap="round" stroke-width="10">
+  <path d="M89.57 31.62a43.5 43.5 0 1 0 0 36.76"/>
+  <path d="M73.35 35.75a28.5 28.5 0 1 0 0 28.5"/>
+</g>
+<path fill="#0B1525" d="M43 37.6Q43 33 47.1 35.1L75 47.5Q80.5 50 75 52.5L47.1 64.9Q43 67 43 62.4Z"/>
+</svg>

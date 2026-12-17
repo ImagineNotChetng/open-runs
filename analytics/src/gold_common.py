@@ -36,7 +36,8 @@ def write_gold(
     (
         enriched.write.format("hudi")
         .options(**options)
-        .mode("append")
+        # ML tables describe a single chronological split, even if the target changes.
+        .mode("overwrite" if table.startswith("gold_ml_") else "append")
         .save(path)
     )
     total = spark.read.format("hudi").load(path).count()

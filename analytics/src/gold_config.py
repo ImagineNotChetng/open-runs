@@ -6,6 +6,8 @@ The Lakehouse module exposes `config.py`, `spark_session.py` and
 exactly the same Hudi/S3A settings used to write them.
 """
 
+import os
+
 import config as lakehouse_config
 
 # ---------------------------------------------------------------------------
@@ -22,7 +24,8 @@ FLAKY_MIN_EXECUTIONS = 20
 FLAKY_SCORE_THRESHOLD = 0.05
 
 # MLlib failure-prediction target workflow (cahier des charges section 8).
-ML_WORKFLOW = "CI - Node.js"
+ML_WORKFLOW = os.getenv("ML_WORKFLOW", "").strip()
+DEFAULT_BRANCH = os.getenv("DEFAULT_BRANCH", "main")
 
 # Job-name classification: silver_tests rows are GitHub Actions JOBS, not unit
 # tests. Only test-like jobs should feed the flaky-jobs dashboard widget.

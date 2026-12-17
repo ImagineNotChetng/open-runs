@@ -1,11 +1,35 @@
 """Shared helpers for Silver Hudi batch jobs: UTC timestamp casting, batch deduplication, and Hudi options."""
 
+import os
 from typing import Dict, List, Sequence
 
 from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
 ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+
+
+def is_production():
+    names = os.getenv("PRODUCTION_ENVIRONMENTS", "production,prod")
+    environment = F.lower(F.trim("environment"))
+    return F.coalesce(
+        F.col("production_environment") | environment.startswith("prd-")
+        | environment.isin([n.strip().lower() for n in names.split(",") if n.strip()]),
+        F.lit(False),
+    )
+
+
+def read_bronze(spark, path):
+    # Optional topics can have no files before their first event.
+    schema = "raw_json string, kafka_partition int, kafka_offset long, ingested_at timestamp"
+    from pyspark.errors import AnalysisException
+
+    try:
+        return spark.read.schema(schema).parquet(path)
+    except AnalysisException as exc:
+        if exc.getErrorClass() != "PATH_NOT_FOUND":
+            raise
+        return spark.createDataFrame([], schema)
 
 
 def cast_utc_timestamps(df: DataFrame, ts_cols: Sequence[str]) -> DataFrame:

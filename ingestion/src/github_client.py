@@ -1,6 +1,7 @@
 import os
+import re
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -18,8 +19,18 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 API_BASE_URL = "https://api.github.com"
 
-OWNER = os.getenv("GITHUB_OWNER", "freeCodeCamp")
-REPO = os.getenv("GITHUB_REPO", "freeCodeCamp")
+
+def repository():
+    owner = os.getenv("GITHUB_OWNER", "freeCodeCamp")
+    repo = os.getenv("GITHUB_REPO", "freeCodeCamp")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", owner):
+        raise ValueError("GITHUB_OWNER must be a GitHub account name")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo) or repo in {".", ".."}:
+        raise ValueError("GITHUB_REPO must be a repository name without owner or URL")
+    return owner, repo
+
+
+OWNER, REPO = repository()
 
 
 # Retry temporary GitHub API failures.
@@ -118,7 +129,7 @@ def get_headers():
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2026-03-10",
-        "User-Agent": "suivi-qualite-cicd",
+        "User-Agent": "open-runs",
     }
 
 
@@ -220,89 +231,55 @@ def fetch_run_by_id(run_id):
     return run
 
 
-def collect_runs_between(start, end):
-    """
-    Discover runs by UTC creation date.
-    Validate every day's pagination before continuing.
-    """
-    current_day = start.date()
-    last_day = end.date()
-    all_runs = {}
-
-    while current_day <= last_day:
-        day_text = current_day.isoformat()
-
-        page = 1
-        expected = None
-        day_runs = {}
-
-        while True:
-            data, metadata = list_workflow_runs(
-                per_page=100,
-                page=page,
-                created=f"{day_text}..{day_text}",
-            )
-
-            reported = data.get("total_count")
-
-            if not isinstance(reported, int) or reported < 0:
-                raise RuntimeError(f"{day_text}: invalid total_count")
-
-            if reported >= 1000:
-                raise RuntimeError(
-                    f"{day_text}: split this day into smaller "
-                    "time windows before continuing"
+def _runs_in_window(first, last):
+    """Split inclusive UTC windows at GitHub's 1,000-result search limit."""
+    window = f"{first:%Y-%m-%dT%H:%M:%SZ}..{last:%Y-%m-%dT%H:%M:%SZ}"
+    runs = {}
+    expected = None
+    for page in range(1, 11):
+        data, metadata = list_workflow_runs(per_page=100, page=page, created=window)
+        count = data.get("total_count")
+        if not isinstance(count, int) or count < 0:
+            raise RuntimeError(f"{window}: invalid total_count")
+        if expected is None:
+            expected = count
+            if count >= 1000:
+                if first == last:
+                    raise RuntimeError(f"{window}: too many runs in one second")
+                middle = first + timedelta(seconds=(last - first).seconds // 2)
+                return _runs_in_window(first, middle) + _runs_in_window(
+                    middle + timedelta(seconds=1), last
                 )
+        elif count != expected:
+            raise RuntimeError(f"{window}: total_count changed during pagination")
 
-            if expected is None:
-                expected = reported
-            elif reported != expected:
-                raise RuntimeError(f"{day_text}: total_count changed during pagination")
+        batch = data.get("workflow_runs")
+        if not isinstance(batch, list):
+            raise TypeError(f"{window}: invalid workflow_runs")
+        for run in batch:
+            if not first <= parse_time(run["created_at"]) <= last:
+                raise RuntimeError(f"{window}: run outside requested window")
+            if run["id"] in runs:
+                raise RuntimeError(f"{window}: overlapping workflow pages")
+            runs[run["id"]] = run
+        if not metadata["has_next"]:
+            if len(runs) != expected:
+                raise RuntimeError(f"{window}: expected {expected}, received {len(runs)}")
+            return list(runs.values())
+    raise RuntimeError(f"{window}: unexpected pagination")
 
-            batch = data.get("workflow_runs")
 
-            if not isinstance(batch, list):
-                raise TypeError(f"{day_text}: invalid workflow_runs")
-
-            for run in batch:
-                created_at = parse_time(run["created_at"])
-
-                if created_at.date() != current_day:
-                    raise RuntimeError(
-                        f"{day_text}: GitHub returned a run from another day"
-                    )
-
-                if run["id"] in day_runs:
-                    raise RuntimeError(f"{day_text}: overlapping workflow pages")
-                day_runs[run["id"]] = run
-
-            if not metadata["has_next"]:
-                break
-
-            page += 1
-
-            if page > 10:
-                raise RuntimeError(f"{day_text}: unexpected pagination")
-
-        if len(day_runs) != expected:
-            raise RuntimeError(
-                f"{day_text}: expected {expected}, received {len(day_runs)}"
-            )
-
-        print(
-            f"{day_text}: {len(day_runs)} runs collected",
-            flush=True,
-        )
-
-        for run in day_runs.values():
-            created_at = parse_time(run["created_at"])
-
-            if start <= created_at <= end:
-                all_runs[run["id"]] = run
-
-        current_day += timedelta(days=1)
-
-    return list(all_runs.values())
+def collect_runs_between(start, end):
+    """Collect UTC days and retain only runs inside the requested interval."""
+    day = datetime.combine(start.astimezone(timezone.utc).date(), datetime.min.time(), timezone.utc)
+    runs = []
+    while day <= end:
+        next_day = day + timedelta(days=1)
+        batch = _runs_in_window(day, next_day - timedelta(seconds=1))
+        print(f"{day.date()}: {len(batch)} runs collected", flush=True)
+        runs.extend(run for run in batch if start <= parse_time(run["created_at"]) <= end)
+        day = next_day
+    return runs
 
 
 MAX_PAGES = 100

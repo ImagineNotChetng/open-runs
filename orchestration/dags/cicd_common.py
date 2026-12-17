@@ -51,6 +51,9 @@ def spark_task(task_id, command, working_dir="/opt/lakehouse", **kwargs):
             "LAKEHOUSE_BUCKET": "cicd-lakehouse",
             "KAFKA_BOOTSTRAP_SERVERS": "kafka:19092",
             "PG_JDBC_URL": "jdbc:postgresql://postgres:5432/cicd_gold",
+            "ML_WORKFLOW": os.getenv("ML_WORKFLOW", ""),
+            "DEFAULT_BRANCH": os.getenv("DEFAULT_BRANCH", "main"),
+            "PRODUCTION_ENVIRONMENTS": os.getenv("PRODUCTION_ENVIRONMENTS", "production,prod"),
             "PG_USER": "gold_writer",
         },
         # Secrets: passed to the container but never displayed in the Airflow UI

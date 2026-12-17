@@ -1,0 +1,28 @@
+name: Collector CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  collector:
+    name: Build and test collector
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build collector image
+        run: docker build --tag open-runs-collector:ci ingestion
+      - name: Run offline tests in the image
+        run: |
+          docker run --rm --network none \
+            --volume "$GITHUB_WORKSPACE/ingestion/tests:/app/ingestion/tests:ro" \
+            --entrypoint python open-runs-collector:ci \
+            -m unittest discover -s tests -v

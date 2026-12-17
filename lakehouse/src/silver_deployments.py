@@ -12,6 +12,7 @@ import sys
 
 from pyspark.sql import functions as F
 
+from silver_common import read_bronze, is_production
 from config import bronze_path, silver_path
 from schemas import DEPLOYMENTS_SCHEMA, TIMESTAMP_FIELDS
 from silver_common import (
@@ -55,7 +56,7 @@ def main() -> None:
         dst_path = silver_path("silver_deployments")
 
         parsed_df = (
-            spark.read.parquet(src_path)
+            read_bronze(spark, src_path)
             .withColumn("data", F.from_json(F.col("raw_json"), DEPLOYMENTS_SCHEMA))
             .select(
                 "data.*",
@@ -115,9 +116,7 @@ def main() -> None:
         #   (null if none). This records the moment a deployment actually succeeded; latest_status is
         #   often 'inactive' because a newer deployment replaced it, so latest_status alone under-counts
         #   successes. Kamal needs first_success_at for DORA deployment frequency and lead time.
-        # - is_prd_environment: True when environment starts with 'prd-'. Note: production_environment
-        #   is false for every row in this repository's data, so it cannot be used to filter production;
-        #   the 'prd-' / 'stg-' naming prefix is an assumption to be confirmed by the team.
+        # Production is inferred from GitHub metadata and environment names.
         # - event_ts: coalesce(latest_status_at, updated_at, created_at) as Hudi precombine key.
         enriched_df = (
             casted_nested_df.withColumn(
@@ -135,7 +134,7 @@ def main() -> None:
             )
             .withColumn(
                 "is_prd_environment",
-                F.coalesce(F.col("environment").startswith("prd-"), F.lit(False)),
+                is_production(),
             )
             .withColumn(
                 "event_ts",

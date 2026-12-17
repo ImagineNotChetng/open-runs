@@ -6,7 +6,7 @@ This folder (`analytics/`, owned by **Kamal**) implements the **Gold analytics**
 
 1. **Spark SQL Gold tables** in Apache Hudi (`COPY_ON_WRITE`, unpartitioned) for build success, duration, workflow summary and flaky jobs.
 2. **DORA indicators** (deployment frequency, lead time, summary KPIs) derived from `silver_deployments`.
-3. **MLlib build-failure prediction** for the `CI - Node.js` workflow (Logistic Regression + Random Forest).
+3. **MLlib build-failure prediction** for the busiest eligible workflow or the one named by `ML_WORKFLOW` (Logistic Regression + Random Forest).
 
 ```text
 +-----------------------------------------------------------------------------------+
@@ -53,7 +53,7 @@ analytics/
 │   ├── gold_common.py      # Silver loader, Gold Hudi upsert writer, Gold reader
 │   ├── gold_metrics.py     # Success rate, duration, flaky jobs
 │   ├── gold_dora.py        # DORA deployment frequency / lead time / summary
-│   └── ml_failure.py       # MLlib failure prediction for CI - Node.js
+│   └── ml_failure.py       # MLlib failure prediction for the selected workflow
 └── tools/
     ├── inspect_silver.py   # Read-only Silver inventory (profiling helper)
     └── verify_gold.py      # Asserts Gold row counts, keys, distributions, ML metrics
@@ -214,7 +214,7 @@ One row per distinct `job_name` (all 73 Silver job names, including jobs that we
 
 ### 6.4 ML failure prediction
 
-- Workflow: `CI - Node.js` (2,323 runs; 1,814 considered success/failure).
+- Reference snapshot workflow: `CI - Node.js` (2,323 runs; 1,814 considered success/failure).
 - Features: `event_is_pr`, `branch_is_main`, `hour_of_day`, `day_of_week`, `prev_label`, `failure_rate_last_10`.
 - Chronological split: oldest **80% train (1,451)**, newest **20% test (363)**.
 - Results (positive class = failure):
@@ -230,12 +230,11 @@ Baseline majority-class accuracy is 0.7245. Random Forest meets the target **AUC
 
 ## 7. What `verify_gold.py` Proves
 
-- `gold_build_workflow_summary` sums to **5,857 successes / 808 failures** (matches Silver).
-- Daily tables are populated and their composite keys are unique.
-- `gold_flaky_jobs` covers **all 73** job names with unique keys, flags at least one flaky job, and `is_flaky` matches the `>=20` / `>0.05` rule.
-- DORA daily/weekly sums are both **144**; lead time has one row per deployment, 105 matched, no negative values; the summary contains all required metrics and marks CFR/MTTR unavailable.
-- Both ML models have valid AUC in `[0, 1]`, predictions are populated and keyed uniquely, and the best AUC is compared against 0.70.
-- All 10 Gold tables exist and are non-empty.
+- Build totals and workflow coverage match Silver. Daily keys are unique.
+- Flaky jobs cover all job names and follow the execution and score thresholds. Zero flagged jobs is valid.
+- Daily and weekly deployment totals match successful production deployments. Lead times may be missing for unmatched commits.
+- ML metrics and predictions are both empty when training is skipped. Otherwise, the checks cover AUC and prediction keys.
+- All ten tables must be readable. Job, deployment and ML outputs can be empty.
 
 Exit code is `0` only if every check passes.
 
@@ -244,7 +243,7 @@ Exit code is `0` only if every check passes.
 ## 8. Design Decisions
 
 1. **Gold Hudi upsert with `NonpartitionedKeyGenerator`** — composite keys (`run_date,workflow`, `model_name,run_id,run_attempt`) work with Hudi 0.15 without partitioning; the dataset is tiny, so `COPY_ON_WRITE` keeps reads fast.
-2. **`refreshed_at` precombine** — each Gold row gets a write timestamp and is upserted on the business key, making re-runs idempotent.
+2. **`refreshed_at` precombine** — Gold rows get a write timestamp. ML outputs replace the previous split on each training run. Other tables use upserts.
 3. **Reuse the Lakehouse Ivy cache** — `analytics/compose.analytics.yml` mounts the external volume `lakehouse_lakehouse_ivy_cache` at `/tmp/ivy`, so JARs are downloaded once.
 4. **Local analytics Dockerfile** — `numpy==1.26.4` and `pandas==2.2.3` are installed because the upstream Spark image does not include them and PySpark MLlib imports them. `numpy<2` is pinned for compatibility with PySpark 3.5.
 5. **`run_all.sh` with `--only`** — mirrors the Lakehouse runner so each step can become an independent Airflow task with a non-zero exit code on failure.

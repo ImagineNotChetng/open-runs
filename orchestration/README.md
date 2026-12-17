@@ -60,7 +60,7 @@ check_bronze  --> silver_builds ------+
 
 | Task | What it does | Owner of the code |
 |---|---|---|
-| `check_bronze` | Check Spark commit metadata in MinIO for all three topics | Youssef |
+| `check_bronze` | Require a committed builds batch and report missing job or deployment batches | Youssef |
 | `silver_builds`, `silver_tests`, `silver_deployments` | Bronze → Silver Hudi tables (upserts, deduplication) | Mohamed |
 | `verify_silver` | Data-quality checks on Silver | Mohamed |
 | `gold_metrics` | Success rate, durations, flaky jobs (Gold Hudi tables) | Kamal |
@@ -82,12 +82,11 @@ Settings: `catchup=False` (no replay of missed days), `max_active_runs=1`, `max_
 - Reads the **10 Gold Hudi tables** with the analytics helpers (`read_gold`) and writes them to
   PostgreSQL over JDBC with the same names.
 - Adds **`ci_runs`** (one row per run, from `silver_builds`: workflow, branch, conclusion,
-  started_at…). The Gold tables have no `branch` column, and the EF-12 alert needs
-  "CI - Node.js on **main**".
+  started_at…). The alert uses individual run timestamps across all workflows and branches.
 - **Idempotent**: `mode("overwrite")` + `truncate=true` empties and refills each table but keeps it,
   so the read-only grants of Grafana are preserved and re-running gives the same result.
 - **Self-checking**: after each table it counts the rows in PostgreSQL and compares them with the
-  source. Any mismatch or empty table → exit code 1 → the Airflow task fails (red).
+  source. Any mismatch or empty `ci_runs` table → exit code 1 → the Airflow task fails (red).
 
 Expected output on the snapshot data:
 

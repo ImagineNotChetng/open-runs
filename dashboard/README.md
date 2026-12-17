@@ -36,13 +36,13 @@ Grafana reads the PostgreSQL database `cicd_gold`, filled every day by the Airfl
 | `gold_ml_failure_metrics`, `gold_ml_failure_predictions` | Gold — MLlib |
 | `ci_runs` | Silver `silver_builds` (one row per run; has the `branch` column needed by the alert) |
 
-## 2. Dashboard "CI/CD Quality — freeCodeCamp"
+## 2. Dashboard "Open Runs"
 
-A **Workflow** selector at the top (default `CI - Node.js`) drives the per-workflow panels.
+A **Workflow** selector at the top (ordered by run count) drives the per-workflow panels.
 
 | Section | Panels | Requirement |
 |---|---|---|
-| **0. Alerte EF-12** | Success rate of CI - Node.js on main over 24 h, live alert state | EF-12 |
+| **0. Alerte EF-12** | Success rate of all workflows and branches over 24 h, live alert state | EF-12 |
 | **1. Stabilité des builds** | Global success rate, successes / failures / excluded runs, success rate per day (80 % line), runs per day, median and P90 duration, summary per workflow | EF-06 |
 | **2. Jobs instables** | Number of flaky jobs (and test jobs among them), top 15 flaky scores with the 0.05 threshold, detail table | EF-07 |
 | **3. Indicateurs DORA** | Deployment frequency (day / week), lead time (median and per deployment), change failure rate and time to restore shown as **"Non disponible"** with the reason, deployments per day and per week, summary table | EF-08 |
@@ -56,16 +56,16 @@ Expected values on the snapshot data: success rate **87.9 %** (5,857 / 808), **1
 
 ## 3. EF-12 alert
 
-Rule **"CI - Node.js (main) : taux de réussite < 80 % sur 24 h"** (`provisioning/alerting/ci_alerts.yml`):
+Rule **"Tous les workflows : taux de réussite < 80 % sur 24 h"** (`provisioning/alerting/ci_alerts.yml`):
 
-- **Query A**: success rate of `CI - Node.js` on `main`, counting only `success` and `failure`,
+- **Query A**: success rate of all workflows and branches, counting only `success` and `failure`,
   over the **24 hours before the latest run received**.
 - **Condition C**: fire when A < 0.80. Evaluated every minute. No data → `OK`.
 
 **Why "the 24 hours before the latest run" and not "the last 24 hours from now"?**
-With live data (collector every 5 minutes) the latest run is a few minutes old, so both are the same.
+The latest run in PostgreSQL depends on the last successful Airflow export.
 With the snapshot (data ends on 17 Nov) a "now"-based window would always be empty and the alert could
-never be tested. On the snapshot the value is **100 %** (10 successes, 0 failures) → state **Normal**.
+never be tested.
 
 **Testing the alert**: set `params: [1.01]` in `ci_alerts.yml`, restart Grafana
 (`docker compose restart grafana`), wait 1–2 minutes → **Firing**. Put `[0.8]` back and restart.
