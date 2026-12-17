@@ -5,13 +5,13 @@
 This folder (`analytics/`, owned by **Kamal**) implements the **Gold analytics** layer on top of the Silver Hudi tables produced by the Lakehouse module:
 
 1. **Spark SQL Gold tables** in Apache Hudi (`COPY_ON_WRITE`, unpartitioned) for build success, duration, workflow summary and flaky jobs.
-2. **DORA indicators** (deployment frequency, lead time, summary KPIs) derived from `silver_deployments`.
+2. **The 4 DORA indicators** (deployment frequency, lead time, change failure rate, time to restore) derived from `silver_deployments` and `silver_builds`.
 3. **MLlib build-failure prediction** for the busiest eligible workflow or the one named by `ML_WORKFLOW` (Logistic Regression + Random Forest).
 
 ```text
 +-----------------------------------------------------------------------------------+
 |                   Silver Hudi tables (Lakehouse module, Mohamed)                  |
-|   silver_builds (7,438)  |  silver_tests (22,744)  |  silver_deployments (303)    |
+|      silver_builds       |       silver_tests      |      silver_deployments      |
 +------------------------------+----------------------------------------------------+
                                |
                                | Spark batch read (format("hudi")) via s3a://
@@ -20,18 +20,18 @@ This folder (`analytics/`, owned by **Kamal**) implements the **Gold analytics**
 |                Gold Hudi tables: s3a://cicd-lakehouse/gold/<table>                |
 |                                                                                   |
 |  gold_metrics.py                                                                  |
-|   - gold_build_success_daily       (482)                                          |
-|   - gold_build_workflow_summary    (90)                                           |
-|   - gold_build_duration_daily      (482)                                          |
-|   - gold_flaky_jobs                (73)                                           |
+|   - gold_build_success_daily                                                      |
+|   - gold_build_workflow_summary                                                   |
+|   - gold_build_duration_daily                                                     |
+|   - gold_flaky_jobs                                                               |
 |  gold_dora.py                                                                     |
-|   - gold_dora_deployments_daily    (54)                                           |
-|   - gold_dora_deployments_weekly   (7)                                            |
-|   - gold_dora_lead_time            (144)                                          |
-|   - gold_dora_summary              (10)                                           |
+|   - gold_dora_deployments_daily                                                   |
+|   - gold_dora_deployments_weekly                                                  |
+|   - gold_dora_lead_time                                                           |
+|   - gold_dora_summary                                                             |
 |  ml_failure.py                                                                    |
-|   - gold_ml_failure_metrics        (2)                                            |
-|   - gold_ml_failure_predictions    (726 = 363 test rows x 2 models)              |
+|   - gold_ml_failure_metrics                                                       |
+|   - gold_ml_failure_predictions                                                   |
 +------------------------------+----------------------------------------------------+
                                |
                                v
@@ -125,7 +125,7 @@ All tables are written with `write_gold()` in `src/gold_common.py`:
 - Hudi `COPY_ON_WRITE`, `hoodie.metadata.enable=false`, `NonpartitionedKeyGenerator`
 - Extra column `refreshed_at` (timestamp) used as Hudi `precombine` field, so the latest run wins.
 
-### 5.1 `gold_build_success_daily` (482 rows)
+### 5.1 `gold_build_success_daily`
 
 | Column | Type | Notes |
 | :--- | :--- | :--- |
@@ -141,54 +141,52 @@ All tables are written with `write_gold()` in `src/gold_common.py`:
 
 Read with `spark.read.format("hudi").load("s3a://cicd-lakehouse/gold/gold_build_success_daily")`.
 
-### 5.2 `gold_build_workflow_summary` (90 rows)
+### 5.2 `gold_build_workflow_summary`
 
 One row per `workflow` (record key), with `total_runs`, `successes`, `failures`, `excluded_runs`, `success_rate`, `failure_rate`, `median_duration_s`, `p90_duration_s`, `avg_duration_s`, `duration_outlier_count`, `first_run_at`, `last_run_at`.
 
-Global totals verified: **5,857 successes / 808 failures** (`success_rate = 0.8788`). Excluded: 561 cancelled + 207 action_required + 5 startup_failure.
+`verify_gold.py` checks that the success and failure totals equal those of `silver_builds`. Durations follow the rule in section 6.1.
 
-### 5.3 `gold_build_duration_daily` (482 rows)
+### 5.3 `gold_build_duration_daily`
 
 `run_date` + `workflow` (composite record key), `sampled_runs`, `median_duration_s`, `p90_duration_s`, `p95_duration_s`, `avg_duration_s`, `duration_outlier_count`.
 
-### 5.4 `gold_flaky_jobs` (73 rows)
+### 5.4 `gold_flaky_jobs`
 
-One row per distinct `job_name` (all 73 Silver job names, including jobs that were only ever skipped/cancelled).
+One row per distinct `job_name` seen in Silver. The counts and the score cover the **last 30 days** (up to the most recent job in the data); a job that did not run in that window keeps its row with zeros, so Gold never keeps a stale score.
 
 | Column | Notes |
 | :--- | :--- |
 | `job_name` | Record key |
-| `total_executions` | All job rows (any conclusion) |
-| `executions_considered` | Only `success` / `failure` |
+| `total_executions` | Job rows in the 30-day window (any conclusion) |
+| `executions_considered` | Only `success` / `failure` in the window |
 | `successes`, `failures` | Counts among considered |
-| `skipped`, `cancelled` | Other conclusions |
-| `distinct_commits` | Distinct `head_sha` |
-| `mixed_commits` | Commits where the same job both succeeded and failed |
-| `flaky_failures` | Failures on a mixed commit |
+| `skipped`, `cancelled` | Other conclusions in the window |
+| `distinct_commits` | Distinct `head_sha` in the window |
+| `mixed_commits` | Commits where the job failed **then** succeeded |
+| `flaky_failures` | Failures **followed by a later success** of the same job on the same commit |
 | `failure_rate` | `failures / executions_considered` |
 | `flaky_score` | `flaky_failures / executions_considered` |
 | `is_flaky` | `executions_considered >= 20 AND flaky_score > 0.05` |
-| `first_seen_at`, `last_seen_at` | Job time bounds |
+| `first_seen_at`, `last_seen_at` | Job time bounds over the whole history |
 | `is_test_job` | Regex classifier applied in `gold_metrics.py` |
 
 ### 5.5 DORA tables
 
-- **`gold_dora_deployments_daily`** (54 rows): `deployment_date` (record key), `deployments`, `successful_deployments`, `failed_deployments`. Successful filter: `is_prd_environment = true AND was_successful = true` (144 total).
-- **`gold_dora_deployments_weekly`** (7 rows): `week_start` (record key), `deployments`. Sum = 144.
-- **`gold_dora_lead_time`** (144 rows): one row per successful production deployment, keyed by `deployment_id`.
-  - `lead_time_seconds` is approximated by joining `silver_deployments.sha` to `silver_builds.head_sha` and using the build's `started_at` as the change-creation proxy: `first_success_at - min(build.started_at)`.
-  - Rows without a matching build keep `lead_time_seconds = null`; **105/144** deployments matched.
-- **`gold_dora_summary`** (10 rows, long format): `metric`, `value`, `unit`, `available`, `details`.
-  - `deployment_frequency_per_day = 2.6667` (144 deployments over 54 calendar days with activity)
-  - `deployment_frequency_per_week = 18.6667` (144 / 7 observed weeks; uses the observed week span, not a full quarter)
-  - `lead_time_median_hours = 3.79`, `lead_time_avg_hours = 30.64`
-  - `build_success_rate = 0.8788`, `flaky_test_jobs`, deployment totals
-  - `change_failure_rate` and `time_to_restore_hours` are **`available = false`, `value = null`** (see limitations).
+Successful production deployment = `is_prd_environment = true AND was_successful = true`, dated by `first_success_at`.
+
+- **`gold_dora_deployments_daily`**: `deployment_date` (record key), `deployments`, 7-day and 30-day rolling counts.
+- **`gold_dora_deployments_weekly`**: `week_start` (record key), `deployments`.
+- **`gold_dora_lead_time`**: one row per successful production deployment, keyed by `deployment_id`.
+  - Each deployment ships the merges on `main` made since the **previous successful deployment of the same environment** (a merge = first `push` build of a commit on `main`).
+  - `ci_start_at` = first merge shipped, `matched_builds` = number of merges shipped, `lead_time_seconds` / `lead_time_hours` = average merge → deployment time.
+  - `lead_time_method`: `merge_to_deploy`, `no_merge_in_window`, or `first_deployment_no_window` (the first deployment of an environment has no previous one, so it stays empty).
+- **`gold_dora_summary`** (long format): `metric`, `value`, `unit`, `available`, `period_start`, `period_end`, `notes`. Metrics: `build_success_rate`, `build_median_duration_s`, `build_p90_duration_s`, `deployment_frequency_per_day`, `deployment_frequency_per_week`, `lead_time_median_hours`, `lead_time_avg_hours`, `change_failure_rate`, `time_to_restore_hours`, `flaky_test_jobs`. A metric is `available = false` only when there is no data to compute it (for example no failed deployment yet for the time to restore); `notes` explains how each value was computed.
 
 ### 5.6 ML tables
 
 - **`gold_ml_failure_metrics`** (2 rows, key `model_name`): `workflow`, `train_rows`, `test_rows`, `auc`, `accuracy`, `precision`, `recall`, `f1`, `positive_rate_test`, `baseline_accuracy`, `threshold`, `feature_list`, `trained_at`.
-- **`gold_ml_failure_predictions`** (726 rows, key `model_name,run_id,run_attempt`): held-out test predictions for both models, with `event`, `branch`, `run_date`, `actual_failure`, `predicted_failure`, `failure_probability`, `split`.
+- **`gold_ml_failure_predictions`** (key `model_name,run_id,run_attempt`): held-out test predictions for both models, with `event`, `branch`, `run_date`, `actual_failure`, `predicted_failure`, `failure_probability`, `split`.
 
 ---
 
@@ -197,44 +195,49 @@ One row per distinct `job_name` (all 73 Silver job names, including jobs that we
 ### 6.1 Build success and duration
 
 - Success/failure only for `conclusion IN ('success', 'failure')`; cancelled/action_required/startup_failure are excluded from rates, as required by the cahier des charges.
-- `silver_builds.duration_s` is approximate (`updated_at - started_at`). Outliers above **86,400 s (24 h)** are excluded from percentiles and counted in `duration_outlier_count`; the **median** is the headline value. In `CI - Node.js`: median 1,507 s, p90 2,471 s, 75 outliers.
+- **Run duration = from the start of its first job to the end of its last job** (`builds_with_job_durations()` in `gold_common.py`, from `silver_tests`). `silver_builds.duration_s` (`updated_at - started_at`) is only a fallback for runs without job data, because GitHub touches `updated_at` long after a run ends.
+- Runs above **86,400 s (24 h)** are excluded from averages and percentiles and counted in `duration_outlier_count`. The **average** (`avg_duration_s`) is the value required by the cahier des charges; median and p90 are also stored.
 
 ### 6.2 Flaky jobs
 
-- A job is **flaky** when, **on the same commit (`head_sha`)**, it both failed and succeeded (a retry without a code change).
-- `flaky_score = flaky_failures / executions_considered`; job flagged when `executions_considered >= 20` and `flaky_score > 0.05`.
-- Result on the snapshot: **1 flagged job**: `Check PR Template` (non-test), 130 flaky failures / 1,304 executions = **0.0997**.
-- No **test-like** job crosses 0.05. The most unstable test-like job is `E2E / Run Playwright Tests (chromium)` at **0.0435** (2/46), followed by `Test` at 0.0206 (2/97). This is reported explicitly by `gold_metrics.py` and `verify_gold.py`, and `is_test_job` lets the dashboard filter test-like jobs.
+- A job is **flaky** when it **failed and then succeeded on the same commit (`head_sha`)**: a retry that passed without a code change (cahier des charges, section 8). A success followed by a failure is a real new failure, not instability.
+- `flaky_score = flaky_failures / executions_considered`, computed over the **last 30 days**; job flagged when `executions_considered >= 20` and `flaky_score > 0.05`.
+- `is_test_job` lets the dashboard separate test-like jobs from other jobs (for example `Check PR Template`). The dashboard shows the ranked list, so unstable jobs below the threshold are visible too.
 
 ### 6.3 DORA
 
-- **Deployment frequency**: computed from successful production deployments (`is_prd_environment = true AND was_successful = true`, 144 rows), grouped by `first_success_at`. Never use `latest_status = 'success'` (262/303 are `inactive`) or `production_environment` (always `false`).
-- **Lead time**: commit authorship/merge timestamps are not in the dataset. We approximate with a join to `silver_builds.head_sha` (105/144 matched) and document the bias.
-- **Change Failure Rate / MTTR**: not reliably computable (only 2 failed deployments, no incident/rollback data). Reported as `available = false` per the team guide.
+- **Deployment frequency**: successful production deployments, grouped by `first_success_at`. Never use `latest_status = 'success'` (most old deployments become `inactive` when replaced) or `production_environment` (always `false` in this repository).
+- **Lead time**: cahier des charges definition, *time between a merge on main and the next production deployment*, matched **by date** as the cahier des charges allows (commit timestamps are not collected). The summary reports the median and the average **per merge**.
+- **Change failure rate** = failed production deployments / (failed + successful). A deployment failed when it reached a `failure` or `error` status and never succeeded.
+- **Time to restore** = average time between a failed production deployment (its first `failure`/`error` status) and the next successful deployment of the same environment.
 
 ### 6.4 ML failure prediction
 
-- Reference snapshot workflow: `CI - Node.js` (2,323 runs; 1,814 considered success/failure).
+- Reference workflow: `CI - Node.js`, runs with `conclusion IN ('success', 'failure')`.
 - Features: `event_is_pr`, `branch_is_main`, `hour_of_day`, `day_of_week`, `prev_label`, `failure_rate_last_10`.
-- Chronological split: oldest **80% train (1,451)**, newest **20% test (363)**.
-- Results (positive class = failure):
+- Chronological split: oldest **80%** for training, newest **20%** for the test.
+- Example result on the November snapshot (positive class = failure; the current values are in Grafana):
 
 | Model | AUC | Accuracy | Precision | Recall | F1 |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | Logistic Regression | 0.6964 | 0.7328 | 0.5405 | 0.2000 | 0.2920 |
 | Random Forest | **0.7039** | 0.7328 | 0.5385 | 0.2100 | 0.3022 |
 
-Baseline majority-class accuracy is 0.7245. Random Forest meets the target **AUC >= 0.70**; recall is low because failures are only ~27.6% of the test set.
+On that snapshot the baseline majority-class accuracy is 0.7245 and Random Forest meets the target **AUC >= 0.70**; recall is low because failures are a minority of the test set (~27.6%).
 
 ---
 
 ## 7. What `verify_gold.py` Proves
 
-- Build totals and workflow coverage match Silver. Daily keys are unique.
-- Flaky jobs cover all job names and follow the execution and score thresholds. Zero flagged jobs is valid.
-- Daily and weekly deployment totals match successful production deployments. Lead times may be missing for unmatched commits.
-- ML metrics and predictions are both empty when training is skipped. Otherwise, the checks cover AUC and prediction keys.
-- All ten tables must be readable. Job, deployment and ML outputs can be empty.
+All checks compare Gold with the Silver tables it was built from, so they hold on any data (snapshot or live):
+
+- `gold_build_workflow_summary` success/failure totals equal `silver_builds`, with one row per workflow.
+- Daily tables are populated and their composite keys are unique.
+- `gold_flaky_jobs` has one row per Silver job name with unique keys, and `is_flaky` follows the `>=20` / `>0.05` rule. The number of flagged jobs is reported, not required (a quiet month can have none).
+- DORA daily/weekly sums equal the successful production deployments in Silver; lead time has one row per deployment, a value exactly for deployments that shipped merges, and no negative value.
+- The summary contains all required metrics; the change failure rate is a ratio in `[0, 1]` and the time to restore is not negative.
+- Both ML models have valid AUC in `[0, 1]`, predictions are populated and keyed uniquely, and the best AUC is compared against 0.70.
+- All 10 Gold tables exist.
 
 Exit code is `0` only if every check passes.
 
@@ -252,11 +255,11 @@ Exit code is `0` only if every check passes.
 
 ## 9. Known Limitations
 
-1. **No test-like flaky job above 0.05** on this snapshot; the dashboard should show the ranked list (E2E chromium 0.0435 at the top), not only flagged jobs.
-2. **Lead time is approximated** via `sha` join and only covers 105/144 deployments; it measures build-start → deployment-success, not commit → deployment.
-3. **CFR / MTTR unavailable** because failures and incidents are not tracked in the 3 Kafka topics.
+1. **Lead time is an approximation by date** (as the cahier des charges states): a merge is assigned to the next deployment of each environment, without knowing exactly which commits a deployment contained.
+2. **Few failed deployments**: the change failure rate and the time to restore rely on a small number of events; they become more meaningful as live data accumulates.
+3. **Run duration needs the jobs**: runs whose jobs were not collected fall back to `updated_at - started_at`.
 4. **ML recall is low** (~0.20) despite AUC ≥ 0.70; precision/recall can be tuned by lowering the decision threshold, but the pipeline stores the default 0.5 threshold and `failure_probability` so dashboards can re-threshold.
-5. **Weekly deployment frequency uses observed weeks** (7 buckets, including partial weeks with 39 deployments); it is not normalized to a full quarter.
+5. **Weekly deployment frequency uses observed weeks** (including partial first and last weeks); it is not normalized to a full quarter.
 
 ---
 

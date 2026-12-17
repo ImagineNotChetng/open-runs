@@ -57,7 +57,7 @@
       "type": "stat",
       "id": 101,
       "title": "Tous les workflows — taux de réussite sur 24 h",
-      "description": "Fenêtre = les 24 h qui précèdent le dernier run reçu. L'alerte se déclenche sous 80 %.",
+      "description": "Fenêtre = les 24 dernières heures réelles (maintenant − 24 h). L'alerte se déclenche sous 80 %. « Aucun run » = pas de run terminé dans les 24 h.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"
@@ -78,7 +78,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH eligible_runs AS (\n    SELECT started_at, conclusion\n    FROM ci_runs\n    WHERE conclusion IN ('success', 'failure')\n)\nSELECT AVG(CASE WHEN conclusion = 'success' THEN 1.0 ELSE 0.0 END) AS success_rate_24h\nFROM eligible_runs\nWHERE started_at > (SELECT MAX(started_at) FROM eligible_runs) - INTERVAL '24 hours'"
+          "rawSql": "WITH eligible_runs AS (\n    SELECT started_at, conclusion\n    FROM ci_runs\n    WHERE conclusion IN ('success', 'failure')\n)\nSELECT AVG(CASE WHEN conclusion = 'success' THEN 1.0 ELSE 0.0 END) AS success_rate_24h\nFROM eligible_runs\nWHERE started_at > NOW() - INTERVAL '24 hours'"
         }
       ],
       "fieldConfig": {
@@ -410,8 +410,8 @@
     {
       "type": "stat",
       "id": 6,
-      "title": "Durée médiane — $workflow",
-      "description": "Médiane des durées (runs > 24 h exclus car durée approximative).",
+      "title": "Durée moyenne — $workflow",
+      "description": "Moyenne des durées des runs terminés. Durée d'un run = du début de son premier job à la fin de son dernier job (runs > 24 h exclus).",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"
@@ -432,7 +432,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "SELECT median_duration_s FROM gold_build_workflow_summary WHERE workflow = ${workflow:sqlstring}"
+          "rawSql": "SELECT avg_duration_s FROM gold_build_workflow_summary WHERE workflow = ${workflow:sqlstring}"
         }
       ],
       "fieldConfig": {
@@ -723,7 +723,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "time_series",
-          "rawSql": "SELECT run_date::timestamp AS time,\n       median_duration_s AS \"Médiane\", p90_duration_s AS \"P90\"\nFROM gold_build_duration_daily\nWHERE workflow = ${workflow:sqlstring} AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
+          "rawSql": "SELECT run_date::timestamp AS time,\n       avg_duration_s AS \"Moyenne\", median_duration_s AS \"Médiane\", p90_duration_s AS \"P90\"\nFROM gold_build_duration_daily\nWHERE workflow = ${workflow:sqlstring} AND $__timeFilter(run_date::timestamp)\nORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -796,7 +796,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "SELECT workflow AS \"Workflow\", total_runs AS \"Runs\", successes AS \"Succès\", failures AS \"Échecs\",\n       success_rate AS \"Taux de réussite\", median_duration_s AS \"Durée médiane\",\n       p90_duration_s AS \"Durée P90\"\nFROM gold_build_workflow_summary\nORDER BY total_runs DESC\nLIMIT 20"
+          "rawSql": "SELECT workflow AS \"Workflow\", total_runs AS \"Runs\", successes AS \"Succès\", failures AS \"Échecs\",\n       success_rate AS \"Taux de réussite\", avg_duration_s AS \"Durée moyenne\", median_duration_s AS \"Durée médiane\",\n       p90_duration_s AS \"Durée P90\"\nFROM gold_build_workflow_summary\nORDER BY total_runs DESC\nLIMIT 20"
         }
       ],
       "fieldConfig": {
@@ -873,6 +873,18 @@
             "matcher": {
               "id": "byName",
               "options": "Durée P90"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Durée moyenne"
             },
             "properties": [
               {
@@ -1384,7 +1396,7 @@
       "type": "stat",
       "id": 21,
       "title": "Délai de mise en production (médiane)",
-      "description": "Approximation : début du build CI du même commit -> déploiement réussi.",
+      "description": "Approximation par date (cahier des charges) : temps entre une fusion sur la branche par défaut et le déploiement en production suivant, médiane sur toutes les fusions déployées.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"
@@ -1445,7 +1457,7 @@
       "type": "stat",
       "id": 22,
       "title": "Taux d'échec des changements",
-      "description": "Non calculable : aucun incident/rollback dans les données.",
+      "description": "Déploiements en production en échec / (en échec + réussis). Échec = statut failure/error et jamais réussi.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"
@@ -1484,7 +1496,8 @@
             ]
           },
           "unit": "percentunit",
-          "noValue": "Non disponible"
+          "noValue": "Aucun déploiement",
+          "decimals": 1
         },
         "overrides": []
       },
@@ -1506,7 +1519,7 @@
       "type": "stat",
       "id": 23,
       "title": "Temps de restauration",
-      "description": "Non calculable avec les données GitHub disponibles.",
+      "description": "Temps moyen entre un déploiement en production en échec et le déploiement réussi suivant du même environnement.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"
@@ -1545,7 +1558,8 @@
             ]
           },
           "unit": "h",
-          "noValue": "Non disponible"
+          "noValue": "Aucun échec",
+          "decimals": 1
         },
         "overrides": []
       },
@@ -1706,7 +1720,7 @@
       "type": "timeseries",
       "id": 26,
       "title": "Délai de mise en production par déploiement",
-      "description": "",
+      "description": "Pour chaque déploiement : délai moyen entre les fusions sur la branche par défaut qu'il contient et sa mise en production.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "cicd-gold-pg"

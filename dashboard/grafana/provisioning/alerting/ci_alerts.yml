@@ -12,7 +12,7 @@ groups:
         title: "Tous les workflows : taux de réussite < 80 % sur 24 h"
         condition: C
         data:
-          # A — the value: success rate of all workflows over the last 24 h of data
+          # A — the value: success rate of all workflows and branches over the real last 24 h
           - refId: A
             relativeTimeRange:
               from: 86400
@@ -31,7 +31,7 @@ groups:
                 )
                 SELECT AVG(CASE WHEN conclusion = 'success' THEN 1.0 ELSE 0.0 END) AS success_rate_24h
                 FROM eligible_runs
-                WHERE started_at > (SELECT MAX(started_at) FROM eligible_runs) - INTERVAL '24 hours'
+                WHERE started_at > NOW() - INTERVAL '24 hours'
           # C — the condition: fire when A < 0.80
           - refId: C
             relativeTimeRange:
@@ -46,7 +46,7 @@ groups:
                 - evaluator:
                     type: lt
                     params: [0.8]
-        noDataState: OK              # no run at all -> nothing to alert about
+        noDataState: OK              # no finished run in the last 24 h -> nothing to alert about
         execErrState: Error          # query broken -> visible as an error
         for: 0s                      # Gold is refreshed once a day, no need to wait
         annotations:

@@ -51,23 +51,23 @@ and makes the Gold results readable by Grafana. It covers **EF-10** of the cahie
 ### `cicd_daily_pipeline` — every day at 02:00 UTC
 
 ```text
-check_bronze  --> silver_builds ------+
-              --> silver_tests -------+--> verify_silver --> gold_metrics --> gold_dora --> check_ml_model
-              --> silver_deployments -+                                                       |
+check_bronze  --> silver_tests --> silver_builds --+
+              --> silver_deployments -------------+--> verify_silver --> gold_metrics --> gold_dora --> check_ml_model
+                                                                                                         |
                                                     +--(ML tables missing)--> ml_bootstrap --+
                                                     +--(ML tables exist)---------------------+--> verify_gold --> export_postgres
 ```
 
 | Task | What it does | Owner of the code |
 |---|---|---|
-| `check_bronze` | Require a committed builds batch and report missing job or deployment batches | Youssef |
-| `silver_builds`, `silver_tests`, `silver_deployments` | Bronze → Silver Hudi tables (upserts, deduplication) | Mohamed |
-| `verify_silver` | Data-quality checks on Silver | Mohamed |
+| `check_bronze` | Require a committed builds batch and report missing job or deployment batches | Badr / Youssef |
+| `silver_tests`, `silver_builds`, `silver_deployments` | Bronze → Silver Hudi tables (upserts, deduplication). Tests run before builds: the collector sends a run before its jobs, so the later builds snapshot covers every job | Mohamed |
+| `verify_silver` | Silver compared with the Bronze records it was built from (records arriving during the run are checked at the next run; empty topics are accepted) | Mohamed |
 | `gold_metrics` | Success rate, durations, flaky jobs (Gold Hudi tables) | Kamal |
 | `gold_dora` | DORA indicators | Kamal |
 | `check_ml_model` | Branch: does `gold/gold_ml_failure_metrics` exist in MinIO? | Youssef |
 | `ml_bootstrap` | First run only: trains the MLlib model (normally done by the weekly DAG) | Kamal |
-| `verify_gold` | Checks on the 10 Gold tables (`trigger_rule=none_failed_min_one_success`) | Kamal |
+| `verify_gold` | Gold compared with Silver on the 10 tables (`trigger_rule=none_failed_min_one_success`) | Kamal |
 | `export_postgres` | Gold + `ci_runs` → PostgreSQL `cicd_gold` | Youssef |
 
 Settings: `catchup=False` (no replay of missed days), `max_active_runs=1`, `max_active_tasks=1`
@@ -88,20 +88,17 @@ Settings: `catchup=False` (no replay of missed days), `max_active_runs=1`, `max_
 - **Self-checking**: after each table it counts the rows in PostgreSQL and compares them with the
   source. Any mismatch or empty `ci_runs` table → exit code 1 → the Airflow task fails (red).
 
-Expected output on the snapshot data:
+The 3 deployment tables (`gold_dora_deployments_daily`, `gold_dora_deployments_weekly`,
+`gold_dora_lead_time`) may be empty until the first production deployment is collected; every
+other table must contain rows unless jobs are absent or ML training was skipped.
+
+Expected output (the row counts depend on the data collected so far):
 
 ```text
-[OK] gold_build_success_daily         source=   482 postgres=   482
-[OK] gold_build_workflow_summary      source=    90 postgres=    90
-[OK] gold_build_duration_daily        source=   482 postgres=   482
-[OK] gold_flaky_jobs                  source=    73 postgres=    73
-[OK] gold_dora_deployments_daily      source=    54 postgres=    54
-[OK] gold_dora_deployments_weekly     source=     7 postgres=     7
-[OK] gold_dora_lead_time              source=   144 postgres=   144
-[OK] gold_dora_summary                source=    10 postgres=    10
-[OK] gold_ml_failure_metrics          source=     2 postgres=     2
-[OK] gold_ml_failure_predictions      source=   726 postgres=   726
-[OK] ci_runs                          source=  7438 postgres=  7438
+[OK] gold_build_success_daily         source=   ... postgres=   ...
+[OK] gold_build_workflow_summary      source=   ... postgres=   ...
+...
+[OK] ci_runs                          source=   ... postgres=   ...
 [DONE] 11 tables exported to jdbc:postgresql://postgres:5432/cicd_gold
 ```
 
@@ -167,13 +164,12 @@ rebuilding.
 | Task log shows `downloading https://repo1.maven.org/...` and the task takes > 20 min | Old image without the JARs | Rebuild the image (needs internet once), check with `docker run --rm --entrypoint ls cicd-pipeline-spark:local /tmp/ivy/jars` |
 | `409 Conflict ... container is running` after ~20 min | The docker-proxy connection was cut during a very long task | Same as above: tasks must be short; remove the orphan with `docker rm -f <id>` |
 | `verify_gold` fails on a fresh platform | ML tables not created yet | Handled by `check_ml_model` → `ml_bootstrap` |
-| `verify_silver` / `verify_gold` fail after new live data | These checks compare with the snapshot counts (7,438 builds…) | Known limitation, to update in the lakehouse/analytics verification scripts |
+| `check_bronze` fails right after `docker compose up` | `bronze-stream` has not committed its first batch yet (Spark is starting) | The task retries after 5 min; or wait 1–2 min and trigger again |
 | Failed task container left behind | `auto_remove="success"` keeps failed containers for inspection | `docker logs <id>`, then `docker rm <id>` |
 
 ## 8. Known limitations
 
-- **Data quality checks use fixed snapshot counts** (`verify_silver`, `verify_gold`): they must be
-  made relative to the source before running on live data.
-- **The live collector is not scheduled by Airflow**: the platform is demonstrated on the shared
-  GitHub Actions snapshot (replayed into Kafka).
+- **Grafana is refreshed by the daily DAG**: Bronze receives data within seconds, but Silver, Gold and
+  PostgreSQL only change when `cicd_daily_pipeline` runs (02:00 UTC, or when triggered by hand).
+  A shorter schedule (for example hourly) is a one-line change in the DAG.
 - **Single machine**: `LocalExecutor` and one Spark container at a time, sized for a 16 GB laptop.

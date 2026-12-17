@@ -79,11 +79,11 @@ The root Compose stack separates Kafka, MinIO, PostgreSQL, Airflow logs, Grafana
 
 ## Reading the results
 
-- **Build success** divides successful attempts by successes plus failures. Cancelled and skipped runs do not affect the rate. Duration uses the last update time as an approximation and excludes values over 24 hours.
-- **Flaky jobs** are GitHub Actions jobs, not individual tests. A failure counts as flaky when the same job also passed on the same commit. A job is flagged after at least 20 eligible executions and a score above 5%.
-- **Deployment frequency** uses successful production deployments. Lead time estimates the interval from the first CI start on the same SHA to deployment success. Missing deployments or unmatched commits leave those measurements unavailable. Incident and recovery data are unavailable.
+- **Build success** divides successful attempts by successes plus failures. Cancelled and skipped runs do not affect the rate. Duration spans the first job start to the last job finish.
+- **Flaky jobs** are GitHub Actions jobs, not individual tests. Over the latest 30 days of job data, a failure counts as flaky when the same job later succeeds on the same commit. A job is flagged after at least 20 eligible executions and a score above 5%.
+- **Deployment frequency** uses successful production deployments. Lead time estimates the interval from a default-branch merge to the next production deployment. Change failure rate is the share of finished production deployments that failed. Recovery time runs from failure to the next successful deployment in the same environment.
 - **Failure prediction** compares logistic regression and random forest on a chronological 80/20 split. Training needs at least 50 eligible runs and both outcomes in each split. A skipped training run produces no new predictions.
-- **Alert** covers all workflows and branches. It evaluates the latest 24 hours of eligible run data against an 80% success threshold, independently of the dashboard workflow selector.
+- **Alert** covers all workflows and branches. It checks whether the success rate over the past 24 hours falls below 80%, regardless of the workflow selected.
 
 ### Reference dataset
 

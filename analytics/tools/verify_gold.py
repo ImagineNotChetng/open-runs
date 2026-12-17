@@ -111,6 +111,12 @@ def main() -> None:
             "gold_flaky_jobs keys (job_name) are unique",
         )
         flagged = flaky.filter(F.col("is_flaky"))
+        # A correct run can flag no job (e.g. a quiet 30-day window): report only.
+        check(
+            True,
+            "gold_flaky_jobs flagged jobs (last 30 days)",
+            f"flaky_jobs={flagged.count()} (test-like={flagged.filter('is_test_job').count()})",
+        )
         ok &= check(
             flaky.filter(
                 (F.col("executions_considered") >= 20) & (F.col("flaky_score") > 0.05)
@@ -153,10 +159,11 @@ def main() -> None:
             f"rows={lead.count()}, silver={expected_prod}",
         )
         matched = lead.filter(F.col("lead_time_seconds").isNotNull()).count()
+        merge_rows = lead.filter(F.col("lead_time_method") == "merge_to_deploy").count()
         ok &= check(
-            matched == lead.filter(F.col("lead_time_hours").isNotNull()).count(),
-            "Lead time coverage",
-            f"{matched}/{expected_prod} deployments matched a build",
+            matched == merge_rows,
+            "gold_dora_lead_time has a lead time exactly for deployments that shipped merges",
+            f"{matched}/{expected_prod} deployments shipped at least one merge",
         )
         ok &= check(
             lead.filter(F.col("lead_time_seconds") < 0).count() == 0,
@@ -170,12 +177,19 @@ def main() -> None:
         cfr = dora_summary.filter(F.col("metric") == "change_failure_rate").first()
         mttr = dora_summary.filter(F.col("metric") == "time_to_restore_hours").first()
         ok &= check(
-            cfr is not None and cfr["available"] is False and cfr["value"] is None,
-            "change_failure_rate correctly marked not available",
+            cfr is not None
+            and cfr["available"] == (cfr["value"] is not None)
+            and (cfr["value"] is None or 0.0 <= cfr["value"] <= 1.0)
+            and (cfr["value"] is not None or expected_prod == 0),
+            "change_failure_rate is a valid ratio",
+            f"value={cfr['value'] if cfr else None}",
         )
         ok &= check(
-            mttr is not None and mttr["available"] is False and mttr["value"] is None,
-            "time_to_restore_hours correctly marked not available",
+            mttr is not None
+            and mttr["available"] == (mttr["value"] is not None)
+            and (mttr["value"] is None or mttr["value"] >= 0.0),
+            "time_to_restore_hours is valid (empty only when no failure was restored)",
+            f"value={mttr['value'] if mttr else None}",
         )
 
         # ---- ML ------------------------------------------------------------
@@ -211,10 +225,19 @@ def main() -> None:
         )
 
         # ---- Table presence ------------------------------------------------
+        # The deployment tables are legitimately empty until the first successful
+        # production deployment has been collected (e.g. on a fresh platform).
+        deployment_tables = {
+            "gold_dora_deployments_daily",
+            "gold_dora_deployments_weekly",
+            "gold_dora_lead_time",
+        }
         for table in EXPECTED_TABLES:
-            df = read_gold(spark, table)
-            if table.startswith("gold_build_") or table == "gold_dora_summary":
-                ok &= check(not df.isEmpty(), f"{table} exists and is non-empty")
+            rows = read_gold(spark, table).count()
+            if table in deployment_tables and expected_prod == 0:
+                ok &= check(rows == 0, f"{table} is empty (no production deployment yet)", f"rows={rows}")
+            elif table != "gold_flaky_jobs" and not table.startswith("gold_ml_"):
+                ok &= check(rows > 0, f"{table} exists and is non-empty", f"rows={rows}")
 
     finally:
         spark.stop()

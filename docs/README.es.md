@@ -79,11 +79,11 @@ La configuración de Compose en la raíz separa por repositorio los datos de Kaf
 
 ## Interpretar los resultados
 
-- **Tasa de éxito de las compilaciones** — Se divide el número de intentos exitosos entre la suma de éxitos y fallos. Las ejecuciones canceladas u omitidas no afectan a la tasa. La duración se estima a partir de la hora de la última actualización y se excluyen las duraciones superiores a 24 horas.
-- **Tareas inestables** — El análisis se realiza por tarea de GitHub Actions, no por prueba individual. Un fallo cuenta como indicio de inestabilidad si la misma tarea también tuvo éxito en el mismo commit. Se marca una tarea cuando acumula al menos 20 ejecuciones válidas y su puntuación supera el 5 %.
-- **Frecuencia de despliegue** — Se cuentan los despliegues exitosos en producción. El tiempo de entrega se estima desde el primer inicio de la integración continua para el mismo SHA hasta el despliegue exitoso. Sin despliegues no hay datos de frecuencia. Sin un commit coincidente no se puede estimar el tiempo de entrega. No hay datos de incidentes ni de recuperación.
+- **Tasa de éxito de las compilaciones** — Se divide el número de intentos exitosos entre la suma de éxitos y fallos. Las ejecuciones canceladas u omitidas no afectan a la tasa. La duración abarca desde el inicio de la primera tarea hasta el fin de la última.
+- **Tareas inestables** — El análisis se realiza por tarea de GitHub Actions, no por prueba individual. En los últimos 30 días de datos, un fallo cuenta como inestable si la misma tarea tiene éxito después en el mismo commit. Se marca una tarea cuando acumula al menos 20 ejecuciones válidas y su puntuación supera el 5 %.
+- **Frecuencia de despliegue** — Se cuentan los despliegues exitosos en producción. El tiempo de entrega se estima desde la fusión en la rama predeterminada hasta el siguiente despliegue en producción. La tasa de fallos mide la proporción de despliegues finalizados que fallaron. El tiempo de recuperación va desde el fallo hasta el siguiente despliegue exitoso en el mismo entorno.
 - **Predicción de fallos** — Se comparan la regresión logística y el bosque aleatorio. El 80 % más antiguo de las ejecuciones se usa para entrenar los modelos y el 20 % más reciente para evaluarlos. Se requieren al menos 50 ejecuciones válidas y tanto éxitos como fallos en cada grupo. Si se omite el entrenamiento, no se generan nuevas predicciones.
-- **Alerta** — Abarca todos los flujos y ramas. Compara la tasa de éxito de las últimas 24 horas de datos válidos con un umbral del 80 %, independientemente del flujo seleccionado en el panel.
+- **Alerta** — Abarca todos los flujos y ramas. Se activa si la tasa de éxito de las últimas 24 horas baja del 80 %, independientemente del flujo seleccionado.
 
 ### Conjunto de datos de referencia
 

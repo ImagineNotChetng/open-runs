@@ -79,11 +79,11 @@ La configuration Compose à la racine sépare par dépôt les données de Kafka,
 
 ## Interpréter les résultats
 
-- **Taux de réussite des builds** — Le nombre de tentatives réussies est divisé par la somme des succès et des échecs. Les exécutions annulées ou ignorées sont exclues. La durée est estimée à partir de l’heure de dernière mise à jour. Les durées supérieures à 24 heures sont exclues.
-- **Jobs instables** — L’analyse porte sur les jobs GitHub Actions, pas sur les tests individuels. Un échec est considéré comme instable si le même job a aussi réussi sur le même commit. La plateforme signale un job à partir de 20 exécutions admissibles si son score dépasse 5 %.
-- **Fréquence des déploiements** — Seuls les déploiements réussis en production sont comptés. Le délai de mise en production est estimé entre le premier démarrage de la CI pour le même SHA et la réussite du déploiement. Sans déploiement, la fréquence est indisponible. Sans commit correspondant, le délai ne peut pas être estimé. Les données sur les incidents et le rétablissement du service sont indisponibles.
+- **Taux de réussite des builds** — Le nombre de tentatives réussies est divisé par la somme des succès et des échecs. Les exécutions annulées ou ignorées sont exclues. La durée va du début du premier job à la fin du dernier.
+- **Jobs instables** — L’analyse porte sur les jobs GitHub Actions, pas sur les tests individuels. Sur les 30 derniers jours de données, un échec est instable si le même job réussit ensuite sur le même commit. La plateforme signale un job à partir de 20 exécutions admissibles si son score dépasse 5 %.
+- **Fréquence des déploiements** — Seuls les déploiements réussis en production sont comptés. Le délai estimé va de la fusion sur la branche par défaut au prochain déploiement en production. Le taux d’échec mesure la part des déploiements terminés en échec. Le délai de rétablissement va de l’échec au prochain succès dans le même environnement.
 - **Prédiction d’échec** — La plateforme compare une régression logistique et une forêt aléatoire. Les 80 % d’exécutions les plus anciennes servent à l’entraînement et les 20 % restantes à l’évaluation. Il faut au moins 50 exécutions admissibles et des succès comme des échecs dans les deux groupes. Si l’entraînement est ignoré, aucune nouvelle prédiction n’est produite.
-- **Alerte** — Elle couvre tous les workflows et toutes les branches. Elle compare le taux de réussite des 24 dernières heures de données admissibles au seuil de 80 %, indépendamment du workflow sélectionné dans Grafana.
+- **Alerte** — Elle couvre tous les workflows et toutes les branches. Elle se déclenche si le taux de réussite des dernières 24 heures passe sous 80 %, quel que soit le workflow sélectionné.
 
 ### Jeu de données de référence
 
